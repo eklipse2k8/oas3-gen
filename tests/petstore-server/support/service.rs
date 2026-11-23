@@ -4,7 +4,6 @@ use std::{
 };
 
 use axum::http::StatusCode;
-use chrono::Datelike as _;
 use futures::{StreamExt as _, stream::BoxStream};
 use indexmap::{IndexMap, IndexSet};
 use petstore_server as server;
@@ -503,10 +502,11 @@ impl server::ApiServer for PetstoreService {
             .is_none_or(|statuses| pet.status.as_ref().is_some_and(|status| statuses.contains(status)))
         })
         .filter(|pet| {
-          query
-            .born_in
-            .as_ref()
-            .is_none_or(|years| pet.birth_date.is_some_and(|born| years.contains(&born.year())))
+          query.born_in.as_ref().is_none_or(|years| {
+            pet
+              .birth_date
+              .is_some_and(|born| years.contains(&i32::from(born.year())))
+          })
         })
         .cloned()
         .collect::<Vec<_>>()

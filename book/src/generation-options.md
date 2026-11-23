@@ -103,10 +103,9 @@ manifest. It doesn't read them from your project's environment. The requirement 
 you build the generated crate. If you include module output in an existing crate
 instead, add the same dependencies to that crate's manifest.
 
-The manifest declares crates referenced by the generated source. For example, a
-specification without date or time types doesn't need a `chrono` entry, and server
-output doesn't need the client's `reqwest` dependency. The following table describes the
-dependencies you may see:
+The manifest declares crates referenced by the generated source. For example, emitting
+date, time, or duration types adds a `jiff` entry with the `serde` feature. The table
+lists when each dependency appears.
 
 | Crate | Declared when the generated code |
 |-------|----------------------------------|
@@ -114,10 +113,10 @@ dependencies you may see:
 | `axum` | defines a `server-mod` router and extractors, with the `multipart` feature |
 | `axum-extra` | reads query parameters or cookie API keys on the server, with the `cookie` and `query` features |
 | `bon` | derives builders (`--enable-builders`) |
-| `chrono` | maps `date`, `date-time`, or `time` formats |
 | `futures` | returns or sends a server's `text/event-stream` as a [`BoxStream`][rustdoc-futures-boxstream] |
 | `http` | emits header constants or [`HeaderMap`][rustdoc-http-header-map] conversions |
 | `indexmap` | emits [`IndexMap`][rustdoc-indexmap-map]/[`IndexSet`][rustdoc-indexmap-set] collection types |
+| `jiff` | maps `date`, `date-time`, `time`, or `duration` formats |
 | `oas3-gen-support` | uses runtime derives, diagnostics, `multipleOf` checks, or reads event streams on the client |
 | `regex` | emits `pattern` validation constants |
 | `reqwest` | performs `client-mod` HTTP calls; the `form` feature sends `application/x-www-form-urlencoded` bodies |
@@ -126,7 +125,7 @@ dependencies you may see:
 | `serde` | derives [`Serialize`][rustdoc-serde-serialize]/[`Deserialize`][rustdoc-serde-deserialize] |
 | `serde_html_form` | serializes query parameters on the client, with only its `ser` and `std` features |
 | `serde_json` | handles freeform [`serde_json::Value`][rustdoc-serde-json-value] payloads |
-| `serde_with` | applies `serde_as` conversions |
+| `serde_with` | applies `serde_as` conversions, with `jiff_1` when the generated code also references `jiff` |
 | `uuid` | maps the `uuid` format |
 | `validator` | derives [`Validate`][rustdoc-validate] |
 

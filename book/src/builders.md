@@ -99,7 +99,7 @@ pub struct NewPet {
     pub species: Species,
     pub nickname: Option<String>,
     #[serde(rename = "birthDate")]
-    pub birth_date: Option<chrono::NaiveDate>,
+    pub birth_date: Option<jiff::civil::Date>,
     #[serde(rename = "weightKg")]
     #[validate(range(max = 500.0, exclusive_min = 0.0))]
     pub weight_kg: Option<f64>,

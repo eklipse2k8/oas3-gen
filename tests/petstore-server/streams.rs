@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::response::sse::Event;
-use chrono::TimeDelta;
+use jiff::SignedDuration;
 use petstore_server as server;
 use proptest::{collection, option, prelude::*, sample::select};
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -48,7 +48,7 @@ fn vitals(state: &mut State) {
       heart_rate_bpm: 72,
       temperature_c: Some(38.5),
       activity: Some(server::VitalsReadingActivity::Running),
-      timestamp: Some(now() + TimeDelta::milliseconds(250)),
+      timestamp: Some(now() + SignedDuration::from_millis(250)),
     },
     server::VitalsReading {
       id: "reading-2".to_string(),
@@ -95,7 +95,7 @@ fn token_frames(state: &mut State) {
   vec![
     frame(&[(
       "data",
-      r#"{"id":"reading-1","heartRateBpm":72,"temperatureC":38.5,"activity":"running","timestamp":"2026-10-09T18:00:00.250Z"}"#,
+      r#"{"id":"reading-1","heartRateBpm":72,"temperatureC":38.5,"activity":"running","timestamp":"2026-10-09T18:00:00.25Z"}"#,
     )]),
     frame(&[("data", r#"{"id":"reading-2","heartRateBpm":0}"#)]),
   ],

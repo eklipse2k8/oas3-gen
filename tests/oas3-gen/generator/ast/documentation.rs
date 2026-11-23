@@ -50,32 +50,37 @@ fn descriptions_and_examples_render_as_doc_text() {
     (
       TypeRef::new(RustPrimitive::Date).with_vec(),
       json!(["2024-01-15", "2024-02-20"]),
-      "vec![chrono::NaiveDate::from_ymd_opt(2024, 1, 15)?, chrono::NaiveDate::from_ymd_opt(2024, 2, 20)?]",
+      "vec![\"2024-01-15\".parse::<jiff::civil::Date>()?, \"2024-02-20\".parse::<jiff::civil::Date>()?]",
     ),
     (
       TypeRef::new(RustPrimitive::Date),
       json!("2024-01"),
-      "chrono::NaiveDate::parse_from_str(\"2024-01\", \"%Y-%m-%d\")?",
+      "\"2024-01\".parse::<jiff::civil::Date>()?",
     ),
     (
       TypeRef::new(RustPrimitive::DateTime),
       json!("2024-01-15T10:30:00Z"),
-      "chrono::DateTime::parse_from_rfc3339(\"2024-01-15T10:30:00Z\")?.with_timezone(&chrono::Utc)",
+      "\"2024-01-15T10:30:00Z\".parse::<jiff::Timestamp>()?",
     ),
     (
       TypeRef::new(RustPrimitive::Time),
       json!("14:30"),
-      "chrono::NaiveTime::from_hms_opt(14, 30, 0)?",
+      "\"14:30\".parse::<jiff::civil::Time>()?",
     ),
     (
       TypeRef::new(RustPrimitive::Time),
       json!("14:30:45.123"),
-      "chrono::NaiveTime::from_hms_opt(14, 30, 45)?",
+      "\"14:30:45.123\".parse::<jiff::civil::Time>()?",
     ),
     (
       TypeRef::new(RustPrimitive::Time),
       json!("25:00:00"),
-      "chrono::NaiveTime::parse_from_str(\"25:00:00\", \"%H:%M:%S\")?",
+      "\"25:00:00\".parse::<jiff::civil::Time>()?",
+    ),
+    (
+      TypeRef::new(RustPrimitive::Duration),
+      json!("PT1.5S"),
+      "\"PT1.5S\".parse::<jiff::SignedDuration>()?",
     ),
     (
       TypeRef::new(RustPrimitive::Uuid),

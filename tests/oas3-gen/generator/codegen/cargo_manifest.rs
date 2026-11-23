@@ -105,7 +105,7 @@ fn crate_package_derives_its_name_from_the_resolved_output_directory() -> anyhow
   "#[derive(validator::Validate)] #[serde_with::serde_as] pub struct Pet { pub extra: serde_json::Value }",
   &["serde_json", "serde_with", "validator"],
   &[],
-  &[("serde_json", "preserve_order"), ("serde_with", "indexmap_2"), ("validator", "indexmap")],
+  &[("serde_json", "preserve_order"), ("serde_with", "indexmap_2"), ("serde_with", "jiff_1"), ("validator", "indexmap")],
 )]
 fn manifest_depends_only_on_referenced_crates(
   #[case] policy: CollectionTypePolicy,

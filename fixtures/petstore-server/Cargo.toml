@@ -14,15 +14,15 @@ anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 axum-extra = { workspace = true, features = ["cookie", "query"] }
 bon = { workspace = true, features = ["implied-bounds"] }
-chrono = { workspace = true, default-features = false, features = ["std", "clock", "serde"] }
 futures.workspace = true
 http.workspace = true
 indexmap = { workspace = true, features = ["serde"] }
+jiff = { workspace = true, features = ["serde"] }
 oas3-gen-support.workspace = true
 regex.workspace = true
 secrecy.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
-serde_with = { workspace = true, features = ["base64", "chrono", "indexmap_2"] }
+serde_with = { workspace = true, default-features = false, features = ["base64", "macros", "std", "indexmap_2", "jiff_1"] }
 uuid = { workspace = true, features = ["serde"] }
 validator = { workspace = true, features = ["derive", "indexmap"] }

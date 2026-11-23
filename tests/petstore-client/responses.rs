@@ -1,4 +1,5 @@
 use futures::future::BoxFuture;
+use jiff::Timestamp;
 use petstore_client::{self as client, ApiResponse, ErrorOrProblem};
 use rstest::rstest;
 
@@ -23,7 +24,7 @@ fn shipped_order() -> client::Order {
     id: Some(9_007_199_254_740_993),
     pet_id: uuid::Uuid::from_u128(0x8f3c_2a4e_1b2c_4d5e_8f90_1234_5678_9abc),
     quantity: Some(1),
-    ship_date: chrono::DateTime::from_timestamp_millis(1_791_570_600_250),
+    ship_date: Some(Timestamp::from_millisecond(1_791_570_600_250).expect("a valid timestamp")),
     status: None,
     complete: Some(false),
   }

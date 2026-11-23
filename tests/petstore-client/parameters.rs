@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use indexmap::IndexSet;
+use jiff::civil::date;
 use petstore_client::{self as client, ApiResponse};
 use petstore_server as server;
 use proptest::{collection, option, prelude::*, sample::select};
@@ -66,7 +66,7 @@ fn biscuit() -> server::Pet {
     filter: Some(json!("coat:short")),
     min_weight_kg: Some(2.5),
     vaccinated: Some(true),
-    born_after: NaiveDate::from_ymd_opt(2020, 1, 31),
+    born_after: Some(date(2020, 1, 31)),
     ..Default::default()
   }),
   "/pets/search?q=salt+%26+pepper+%3D+100%25+cute%2B+%231+%5Ba%2Fb%5D%3A%40%21%24%27%28%29*%2C%3B&filter=coat%3Ashort&minWeightKg=2.5&vaccinated=true&bornAfter=2020-01-31"

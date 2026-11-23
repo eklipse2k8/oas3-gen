@@ -11,15 +11,31 @@ the generated types. Put snippets that use `?` in a function returning
 [`anyhow::Result`][rustdoc-anyhow-result] , and use an async function for calls that
 contain `.await` .
 
-- [Choosing the Output Layout](#choosing-the-output-layout)
-- [Creating a Client](#creating-a-client)
-- [Sending Credentials](#sending-credentials)
-- [Making a Request](#making-a-request)
-- [Sending Request Bodies](#sending-request-bodies)
-- [Reading Responses](#reading-responses)
-- [Reading Server-Sent Events](#reading-server-sent-events)
-- [Deprecated Operations](#deprecated-operations)
-- [Choosing Operations and Names](#choosing-operations-and-names)
+- [Client Generation](#client-generation)
+  - [Choosing the Output Layout](#choosing-the-output-layout)
+    - [Generating a Separate Crate](#generating-a-separate-crate)
+  - [Creating a Client](#creating-a-client)
+  - [Sending Credentials](#sending-credentials)
+    - [Bearer Tokens](#bearer-tokens)
+    - [Cookie Keys](#cookie-keys)
+    - [Using a Custom HTTP Client](#using-a-custom-http-client)
+    - [Keeping Keys Out of Logs](#keeping-keys-out-of-logs)
+  - [Making a Request](#making-a-request)
+    - [Query Arrays](#query-arrays)
+    - [Cookie Parameters](#cookie-parameters)
+  - [Sending Request Bodies](#sending-request-bodies)
+    - [Sending Multipart Bodies](#sending-multipart-bodies)
+  - [Reading Responses](#reading-responses)
+    - [Missing and Null Fields](#missing-and-null-fields)
+    - [Constant Properties](#constant-properties)
+    - [Rejections from a Generated Server](#rejections-from-a-generated-server)
+    - [Decoding a Response from Your Own Transport](#decoding-a-response-from-your-own-transport)
+    - [Streaming Binary Bodies](#streaming-binary-bodies)
+  - [Reading Server-Sent Events](#reading-server-sent-events)
+    - [Reading Whole Frames](#reading-whole-frames)
+    - [Ending and Resuming a Stream](#ending-and-resuming-a-stream)
+  - [Deprecated Operations](#deprecated-operations)
+  - [Choosing Operations and Names](#choosing-operations-and-names)
 
 ## Choosing the Output Layout
 
@@ -108,10 +124,10 @@ description = "Rust client generated from the Petstore OpenAPI document"
 [dependencies]
 anyhow = "1.0"
 bon = { version = "3.10", features = ["implied-bounds"] }
-chrono = { version = "0.4.42", default-features = false, features = ["std", "clock", "serde"] }
 http = "1.5"
 indexmap = { version = "2.14", features = ["serde"] }
-oas3-gen-support = "0.29.1"
+jiff = { version = "1.0", features = ["serde"] }
+oas3-gen-support = "0.29"
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "http2", "native-tls", "query", "stream"] }
 reqwest_cookie_store = "0.10"
@@ -119,7 +135,7 @@ secrecy = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_html_form = { version = "0.4", default-features = false, features = ["ser", "std"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-serde_with = { version = "3.24", features = ["base64", "chrono", "indexmap_2"] }
+serde_with = { version = "3.25", default-features = false, features = ["base64", "macros", "std", "indexmap_2", "jiff_1"] }
 uuid = { version = "1.28", features = ["serde"] }
 validator = { version = "0.21", features = ["derive", "indexmap"] }
 ```

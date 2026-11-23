@@ -14,25 +14,24 @@ rust-version.workspace = true
 [features]
 default = ["quick-xml", "reqwest", "eventsource"]
 
-reqwest = ["dep:reqwest"]
+reqwest = ["dep:reqwest", "dep:serde_path_to_error"]
 
-eventsource = ["reqwest", "dep:bytes", "dep:futures-core", "dep:futures-util", "dep:memchr"]
+eventsource = ["reqwest", "dep:bytes", "dep:futures-util", "dep:memchr"]
 
-quick-xml = ["dep:quick-xml", "quick-xml/serde", "quick-xml/serialize"]
+quick-xml = ["dep:quick-xml", "quick-xml/serialize"]
 
 [dependencies]
 better_default.workspace = true
 bon.workspace = true
 bytes = { workspace = true, optional = true }
-futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 http.workspace = true
 memchr = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde_json.workspace = true
-serde_path_to_error.workspace = true
-serde_with.workspace = true
+serde_path_to_error = { workspace = true, optional = true }
+serde_with = { workspace = true, features = ["alloc"] }
 serde.workspace = true
 thiserror.workspace = true
 validator.workspace = true

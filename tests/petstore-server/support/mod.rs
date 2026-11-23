@@ -8,7 +8,10 @@ pub mod service;
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{
+  Timestamp,
+  civil::{Date, date},
+};
 use petstore_client::PetstoreClient;
 pub use service::{PetstoreService, Received, State};
 use tokio::runtime::Runtime;
@@ -19,10 +22,10 @@ pub const SESSION: &str = "session-2026";
 pub const QUERY_KEY: &str = "qk_test_2026";
 pub const AUDIT_TOKEN: &str = "audit-token-2026";
 pub const API_VERSION: &str = "2026-10";
-pub const COMPATIBILITY_DATE: NaiveDate = NaiveDate::from_ymd_opt(2026, 6, 9).expect("a valid calendar date");
+pub const COMPATIBILITY_DATE: Date = date(2026, 6, 9);
 
-pub fn now() -> DateTime<Utc> {
-  DateTime::from_timestamp(1_791_568_800, 0).expect("a valid timestamp")
+pub fn now() -> Timestamp {
+  Timestamp::from_second(1_791_568_800).expect("a valid timestamp")
 }
 
 pub struct Petstore {

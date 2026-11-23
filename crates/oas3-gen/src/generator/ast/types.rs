@@ -260,17 +260,17 @@ pub enum RustPrimitive {
   #[serde(rename = "Vec<u8>")]
   #[strum(serialize = "Vec<u8>")]
   Bytes,
-  #[serde(rename = "chrono::NaiveDate")]
-  #[strum(serialize = "chrono::NaiveDate")]
+  #[serde(rename = "jiff::civil::Date")]
+  #[strum(serialize = "jiff::civil::Date")]
   Date,
-  #[serde(rename = "chrono::DateTime<chrono::Utc>")]
-  #[strum(serialize = "chrono::DateTime<chrono::Utc>")]
+  #[serde(rename = "jiff::Timestamp")]
+  #[strum(serialize = "jiff::Timestamp")]
   DateTime,
-  #[serde(rename = "chrono::NaiveTime")]
-  #[strum(serialize = "chrono::NaiveTime")]
+  #[serde(rename = "jiff::civil::Time")]
+  #[strum(serialize = "jiff::civil::Time")]
   Time,
-  #[serde(rename = "chrono::Duration")]
-  #[strum(serialize = "chrono::Duration")]
+  #[serde(rename = "jiff::SignedDuration")]
+  #[strum(serialize = "jiff::SignedDuration")]
   Duration,
   #[serde(rename = "uuid::Uuid")]
   #[strum(serialize = "uuid::Uuid")]
@@ -415,9 +415,9 @@ impl RustPrimitive {
 
   fn format_string_value(&self, s: &str) -> String {
     match self {
-      RustPrimitive::Date => format_date_constructor(s),
-      RustPrimitive::DateTime => format_datetime_constructor(s),
-      RustPrimitive::Time => format_time_constructor(s),
+      RustPrimitive::Date | RustPrimitive::DateTime | RustPrimitive::Time | RustPrimitive::Duration => {
+        format!("\"{}\".parse::<{self}>()?", escape_string_literal(s))
+      }
       RustPrimitive::Uuid => format!("uuid::Uuid::parse_str(\"{}\")?", escape_string_literal(s)),
       _ => format!("\"{}\"", escape_string_literal(s)),
     }
@@ -471,10 +471,10 @@ impl ToTokens for RustPrimitive {
       RustPrimitive::String => append_ident(tokens, "String"),
       RustPrimitive::StaticStr => tokens.extend(quote! { &'static str }),
       RustPrimitive::Bytes => tokens.extend(quote! { Vec<u8> }),
-      RustPrimitive::Date => tokens.extend(quote! { chrono::NaiveDate }),
-      RustPrimitive::DateTime => tokens.extend(quote! { chrono::DateTime<chrono::Utc> }),
-      RustPrimitive::Time => tokens.extend(quote! { chrono::NaiveTime }),
-      RustPrimitive::Duration => tokens.extend(quote! { chrono::Duration }),
+      RustPrimitive::Date => tokens.extend(quote! { jiff::civil::Date }),
+      RustPrimitive::DateTime => tokens.extend(quote! { jiff::Timestamp }),
+      RustPrimitive::Time => tokens.extend(quote! { jiff::civil::Time }),
+      RustPrimitive::Duration => tokens.extend(quote! { jiff::SignedDuration }),
       RustPrimitive::Uuid => tokens.extend(quote! { uuid::Uuid }),
       RustPrimitive::Value => tokens.extend(quote! { serde_json::Value }),
       RustPrimitive::Unit => tokens.extend(quote! { () }),
@@ -586,10 +586,10 @@ impl std::str::FromStr for RustPrimitive {
       "bool" => RustPrimitive::Bool,
       "String" => RustPrimitive::String,
       "Vec<u8>" => RustPrimitive::Bytes,
-      "chrono::NaiveDate" => RustPrimitive::Date,
-      "chrono::DateTime<chrono::Utc>" => RustPrimitive::DateTime,
-      "chrono::NaiveTime" => RustPrimitive::Time,
-      "chrono::Duration" => RustPrimitive::Duration,
+      "jiff::civil::Date" => RustPrimitive::Date,
+      "jiff::Timestamp" => RustPrimitive::DateTime,
+      "jiff::civil::Time" => RustPrimitive::Time,
+      "jiff::SignedDuration" => RustPrimitive::Duration,
       "uuid::Uuid" => RustPrimitive::Uuid,
       "serde_json::Value" => RustPrimitive::Value,
       "()" => RustPrimitive::Unit,
@@ -634,68 +634,6 @@ fn escape_string_literal(s: &str) -> String {
     .replace('\n', "\\n")
     .replace('\r', "\\r")
     .replace('\t', "\\t")
-}
-
-fn format_date_constructor(date_str: &str) -> String {
-  if let Some((year, month, day)) = parse_date_parts(date_str) {
-    format!("chrono::NaiveDate::from_ymd_opt({year}, {month}, {day})?")
-  } else {
-    format!(
-      "chrono::NaiveDate::parse_from_str(\"{}\", \"%Y-%m-%d\")?",
-      escape_string_literal(date_str)
-    )
-  }
-}
-
-fn format_datetime_constructor(datetime_str: &str) -> String {
-  format!(
-    "chrono::DateTime::parse_from_rfc3339(\"{}\")?.with_timezone(&chrono::Utc)",
-    escape_string_literal(datetime_str)
-  )
-}
-
-fn format_time_constructor(time_str: &str) -> String {
-  if let Some((hour, minute, second)) = parse_time_parts(time_str) {
-    format!("chrono::NaiveTime::from_hms_opt({hour}, {minute}, {second})?")
-  } else {
-    format!(
-      "chrono::NaiveTime::parse_from_str(\"{}\", \"%H:%M:%S\")?",
-      escape_string_literal(time_str)
-    )
-  }
-}
-
-pub fn parse_date_parts(date_str: &str) -> Option<(i32, u32, u32)> {
-  let parts = date_str.split('-').collect::<Vec<&str>>();
-  if parts.len() == 3 {
-    let year = parts[0].parse().ok()?;
-    let month = parts[1].parse().ok()?;
-    let day = parts[2].parse().ok()?;
-    Some((year, month, day))
-  } else {
-    None
-  }
-}
-
-pub fn parse_time_parts(time_str: &str) -> Option<(u32, u32, u32)> {
-  let parts = time_str.split(':').collect::<Vec<&str>>();
-  if parts.len() >= 2 {
-    let hour = parts[0].parse::<u32>().ok()?;
-    let minute = parts[1].parse::<u32>().ok()?;
-    let second: u32 = if parts.len() >= 3 {
-      parts[2].split('.').next()?.parse().ok()?
-    } else {
-      0
-    };
-
-    if hour > 23 || minute > 59 || second > 59 {
-      return None;
-    }
-
-    Some((hour, minute, second))
-  } else {
-    None
-  }
 }
 
 fn render_integer(primitive: &RustPrimitive, value: i64) -> String {

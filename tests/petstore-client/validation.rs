@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use indexmap::IndexSet;
+use jiff::{ToSpan as _, civil::date};
 use petstore_client::{self as client, ApiResponse, WithHeaders};
 use proptest::{collection, option, prelude::*, sample::select};
 use rstest::rstest;
@@ -73,7 +73,7 @@ prop_compose! {
     name in "[A-Za-z][A-Za-z '-]{0,63}",
     species in species(),
     nickname in option::of("[A-Za-z]{1,16}"),
-    birth_date in option::of((728_000..=740_000i32).prop_filter_map("a calendar day", NaiveDate::from_num_days_from_ce_opt)),
+    birth_date in option::of((0..=12_000i32).prop_map(|days| date(1994, 3, 13) + days.days())),
     weight_kg in option::of((1..=500_000u32).prop_map(|grams| f64::from(grams) / 1000.0)),
     microchip in option::of("[0-9]{15}"),
     tags in option::of(collection::vec("[a-z]{1,10}", 0..=10)),

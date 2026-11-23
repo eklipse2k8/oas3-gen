@@ -15,8 +15,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_core::Stream;
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use serde::de::{self, DeserializeOwned, IntoDeserializer as _, Visitor};
 
 use crate::{DiagnosticsError, UTF8_BOM, deserialize_json};

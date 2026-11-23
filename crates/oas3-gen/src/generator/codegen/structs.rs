@@ -349,22 +349,35 @@ impl ToTokens for ParseResponseMethodFragment<'_> {
       true,
     );
 
-    let content_type = status_checks
-      .iter()
-      .map(|(_, dispatch)| dispatch)
-      .chain([&fallback])
-      .flat_map(|dispatch| &dispatch.cases)
-      .any(|(_, check)| check.is_some())
+    let cases = || {
+      status_checks
+        .iter()
+        .map(|(_, dispatch)| dispatch)
+        .chain([&fallback])
+        .flat_map(|dispatch| &dispatch.cases)
+    };
+    let content_type = cases().any(|(_, check)| check.is_some()).then(|| {
+      quote! {
+        let content_type = req
+          .headers()
+          .get(reqwest::header::CONTENT_TYPE)
+          .and_then(|value| value.to_str().ok())
+          .and_then(|value| value.split(';').next())
+          .unwrap_or_default()
+          .trim()
+          .to_ascii_lowercase();
+      }
+    });
+    let async_lint = cases()
+      .all(|(case, _)| ResponseCaseFragment::new(case, response).returns_without_reading_body())
       .then(|| {
         quote! {
-          let content_type = req
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
+          #[allow(
+            unknown_lints,
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "response parsers share an asynchronous interface"
+          )]
         }
       });
     let status_checks = status_checks.iter().map(|(condition, dispatch)| {
@@ -381,6 +394,7 @@ impl ToTokens for ParseResponseMethodFragment<'_> {
 
     tokens.extend(quote! {
       #docs
+      #async_lint
       #vis async fn #method_name(req: reqwest::Response) -> anyhow::Result<#response> {
         let status = req.status();
         #content_type
@@ -615,6 +629,17 @@ pub struct ResponseCaseFragment<'a> {
 impl<'a> ResponseCaseFragment<'a> {
   pub fn new(case: &'a ResponseVariantCategory, response: &'a OperationResponse) -> Self {
     Self { case, response }
+  }
+
+  fn returns_without_reading_body(&self) -> bool {
+    let variant = &self.case.variant;
+    self.response.param(variant.mapping.payload).is_some()
+      && variant.schema_type.as_ref().is_some_and(|schema_type| {
+        matches!(
+          BodyReading::new(schema_type, self.case.category, variant.mapping.parses_text),
+          BodyReading::RawBody | BodyReading::EventStream
+        )
+      })
   }
 }
 

@@ -1,6 +1,9 @@
 use axum::extract::{FromRequest as _, Multipart};
-use chrono::{NaiveDate, NaiveTime};
 use indexmap::{IndexMap, IndexSet};
+use jiff::{
+  SignedDuration,
+  civil::{date, time},
+};
 use petstore_client::{self as client, ApiResponse};
 use petstore_server as server;
 use proptest::{collection, option, prelude::*, sample::select};
@@ -458,9 +461,9 @@ enum JsonBody {
 fn every_format_telemetry() -> client::CollarTelemetry {
   client::CollarTelemetry {
     collar_id: "COL-0A1B2C3D".to_string(),
-    recorded_at: now() + chrono::TimeDelta::milliseconds(250),
-    recorded_on: NaiveDate::from_ymd_opt(2026, 10, 9),
-    local_time: NaiveTime::from_hms_milli_opt(18, 30, 15, 250),
+    recorded_at: now() + SignedDuration::from_millis(250),
+    recorded_on: Some(date(2026, 10, 9)),
+    local_time: Some(time(18, 30, 15, 250_000_000)),
     location: vec![45.52, -122.68],
     samples: vec![72, 75],
     reading_id: Some(Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)),
@@ -521,9 +524,9 @@ async fn send_json(client: &client::PetstoreClient, body: JsonBody) -> anyhow::R
   JsonBody::Telemetry(Box::new(every_format_telemetry())),
   json!({
     "collarId": "COL-0A1B2C3D",
-    "recordedAt": "2026-10-09T18:00:00.250Z",
+    "recordedAt": "2026-10-09T18:00:00.25Z",
     "recordedOn": "2026-10-09",
-    "localTime": "18:30:15.250",
+    "localTime": "18:30:15.25",
     "location": [45.52, -122.68],
     "samples": [72, 75],
     "readingId": "01234567-89ab-cdef-0123-456789abcdef",

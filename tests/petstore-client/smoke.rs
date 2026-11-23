@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
 use futures::StreamExt as _;
 use indexmap::IndexMap;
+use jiff::civil::date;
 use petstore_client::{self as client, ApiResponse, PetstoreClient, WithHeaders};
 use rstest::rstest;
 
@@ -189,7 +189,7 @@ async fn pet_records(petstore: &Petstore, pet_id: uuid::Uuid) -> anyhow::Result<
 
   let vaccine = client::VaccineRecord {
     vaccine: "rabies".to_string(),
-    date_administered: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap_or_default(),
+    date_administered: date(2026, 3, 1),
     ..Default::default()
   };
   let record = client::RecordVaccinationRequest::builder()

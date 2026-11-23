@@ -136,7 +136,7 @@ pub struct Pet {
   /// An optional nickname
   pub nickname: Option<String>,
   #[serde(rename = "birthDate")]
-  pub birth_date: Option<chrono::NaiveDate>,
+  pub birth_date: Option<jiff::civil::Date>,
   #[serde(rename = "weightKg")]
   #[validate(range(max = 500.0, exclusive_min = 0.0))]
   pub weight_kg: Option<f64>,
@@ -153,7 +153,7 @@ pub struct Pet {
   /// Vaccination records keyed by vaccine family
   pub vaccinations: Option<indexmap::IndexMap<String, Vec<VaccineRecord>>>,
   #[serde(rename = "createdAt")]
-  pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+  pub created_at: Option<jiff::Timestamp>,
   /// Superseded by `tags`
   #[deprecated]
   pub tag: Option<String>,
@@ -168,7 +168,7 @@ pub struct NewPet {
   pub species: Species,
   pub nickname: Option<String>,
   #[serde(rename = "birthDate")]
-  pub birth_date: Option<chrono::NaiveDate>,
+  pub birth_date: Option<jiff::civil::Date>,
   #[serde(rename = "weightKg")]
   #[validate(range(max = 500.0, exclusive_min = 0.0))]
   pub weight_kg: Option<f64>,
@@ -209,7 +209,7 @@ pub struct Cat {
   /// An optional nickname
   pub nickname: Option<String>,
   #[serde(rename = "birthDate")]
-  pub birth_date: Option<chrono::NaiveDate>,
+  pub birth_date: Option<jiff::civil::Date>,
   #[serde(rename = "weightKg")]
   #[validate(range(max = 500.0, exclusive_min = 0.0))]
   pub weight_kg: Option<f64>,
@@ -226,7 +226,7 @@ pub struct Cat {
   /// Vaccination records keyed by vaccine family
   pub vaccinations: Option<indexmap::IndexMap<String, Vec<VaccineRecord>>>,
   #[serde(rename = "createdAt")]
-  pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+  pub created_at: Option<jiff::Timestamp>,
   /// Superseded by `tags`
   #[deprecated]
   pub tag: Option<String>,
@@ -325,10 +325,10 @@ impl Health {
 pub struct VaccineRecord {
   #[validate(length(min = 1u64))]
   pub vaccine: String,
-  pub date_administered: chrono::NaiveDate,
+  pub date_administered: jiff::civil::Date,
   pub veterinarian: Option<String>,
   #[serde(rename = "nextDue")]
-  pub next_due: Option<chrono::NaiveDate>,
+  pub next_due: Option<jiff::civil::Date>,
 }
 /// Vaccination records keyed by vaccine family
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default, bon::Builder)]
@@ -457,7 +457,7 @@ pub struct AdoptionRequest {
   #[validate(url)]
   pub callback_url: Option<String>,
   #[serde(rename = "homeVisit")]
-  pub home_visit: Option<chrono::DateTime<chrono::Utc>>,
+  pub home_visit: Option<jiff::Timestamp>,
 }
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, oas3_gen_support::Default, bon::Builder)]
@@ -468,7 +468,7 @@ pub struct Adoption {
   pub adopter: Option<Adopter>,
   pub status: AdoptionStatus,
   #[serde(rename = "submittedAt")]
-  pub submitted_at: chrono::DateTime<chrono::Utc>,
+  pub submitted_at: jiff::Timestamp,
 }
 #[derive(Debug, Clone, PartialEq, Deserialize, oas3_gen_support::Default, bon::Builder)]
 pub struct AdoptionEvent {
@@ -478,7 +478,7 @@ pub struct AdoptionEvent {
   pub pet_id: Option<uuid::Uuid>,
   pub status: AdoptionStatus,
   #[serde(rename = "occurredAt")]
-  pub occurred_at: chrono::DateTime<chrono::Utc>,
+  pub occurred_at: jiff::Timestamp,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, oas3_gen_support::Default, bon::Builder)]
 pub struct AdoptionFeedEvent {
@@ -506,7 +506,7 @@ pub struct VitalsReading {
   pub temperature_c: Option<f64>,
   pub activity: Option<VitalsReadingActivity>,
   /// When the collar took the reading
-  pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
+  pub timestamp: Option<jiff::Timestamp>,
 }
 /// A batch of smart-collar readings, written with JSON Schema 2020-12 keywords. Keywords without a Rust equivalent are accepted and ignored.
 #[serde_with::serde_as]
@@ -524,11 +524,11 @@ pub struct CollarTelemetry {
   #[serde(rename = "legacySignal")]
   pub legacy_signal: Option<i32>,
   #[serde(rename = "recordedAt")]
-  pub recorded_at: chrono::DateTime<chrono::Utc>,
+  pub recorded_at: jiff::Timestamp,
   #[serde(rename = "recordedOn")]
-  pub recorded_on: Option<chrono::NaiveDate>,
+  pub recorded_on: Option<jiff::civil::Date>,
   #[serde(rename = "localTime")]
-  pub local_time: Option<chrono::NaiveTime>,
+  pub local_time: Option<jiff::civil::Time>,
   /// Latitude and longitude
   #[validate(length(min = 2u64, max = 2u64))]
   pub location: Vec<f64>,
@@ -580,7 +580,7 @@ pub struct TelemetryReceipt {
   #[serde(rename = "readingCount")]
   pub reading_count: i32,
   #[serde(rename = "receivedAt")]
-  pub received_at: Option<chrono::DateTime<chrono::Utc>>,
+  pub received_at: Option<jiff::Timestamp>,
 }
 #[serde_with::skip_serializing_none]
 #[derive(
@@ -595,7 +595,7 @@ pub struct Order {
   #[default(Some(1i32))]
   pub quantity: Option<i32>,
   #[serde(rename = "shipDate")]
-  pub ship_date: Option<chrono::DateTime<chrono::Utc>>,
+  pub ship_date: Option<jiff::Timestamp>,
   /// Order status
   pub status: Option<OrderStatus>,
   #[default(Some(false))]
@@ -650,7 +650,7 @@ pub struct Subscription {
   pub frequency: Frequency,
   pub consent: Option<bool>,
   #[serde(rename = "subscribedAt")]
-  pub subscribed_at: Option<chrono::DateTime<chrono::Utc>>,
+  pub subscribed_at: Option<jiff::Timestamp>,
 }
 /// A shelter intake form
 #[serde_with::serde_as]
@@ -681,7 +681,7 @@ pub struct IntakeForm {
   pub level: Option<EnergyLevel>,
   pub tags: Option<Vec<String>>,
   #[serde(rename = "createdAt")]
-  pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+  pub created_at: Option<jiff::Timestamp>,
   #[validate(nested)]
   pub address: Option<Address>,
   #[validate(nested)]
@@ -2601,7 +2601,7 @@ pub struct ListPetsRequestHeader {
   pub x_only: Option<Vec<Species>>,
   /// API compatibility date
   #[default(Default::default())]
-  pub x_compatibility_date: chrono::NaiveDate,
+  pub x_compatibility_date: jiff::civil::Date,
   /// Correlates a request with server logs
   pub x_request_id: Option<uuid::Uuid>,
 }
@@ -2689,7 +2689,7 @@ impl ListPetsRequest {
     tags: Option<Vec<String>>,
     x_sort_order: Option<ListPetsRequestHeaderXSortOrder>,
     x_only: Option<Vec<Species>>,
-    x_compatibility_date: chrono::NaiveDate,
+    x_compatibility_date: jiff::civil::Date,
     x_request_id: Option<uuid::Uuid>,
     credentials: ApiKeyAuthCredentials,
   ) -> anyhow::Result<Self> {
@@ -2760,7 +2760,7 @@ pub struct SearchPetsRequestQuery {
   pub min_weight_kg: Option<f64>,
   pub vaccinated: Option<bool>,
   #[serde(rename = "bornAfter")]
-  pub born_after: Option<chrono::NaiveDate>,
+  pub born_after: Option<jiff::civil::Date>,
 }
 /// Search pets
 #[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
@@ -2783,7 +2783,7 @@ impl SearchPetsRequest {
     born_in: Option<Vec<i32>>,
     min_weight_kg: Option<f64>,
     vaccinated: Option<bool>,
-    born_after: Option<chrono::NaiveDate>,
+    born_after: Option<jiff::civil::Date>,
     credentials: ApiKeyAuthCredentials2,
   ) -> anyhow::Result<Self> {
     let request = Self {
@@ -3265,7 +3265,7 @@ pub struct StreamPetVitalsRequestPath {
 #[derive(Debug, Clone, PartialEq, Deserialize, oas3_gen_support::Default)]
 pub struct StreamPetVitalsRequestQuery {
   /// Replay readings recorded after this instant
-  pub since: Option<chrono::DateTime<chrono::Utc>>,
+  pub since: Option<jiff::Timestamp>,
 }
 /// Stream live smart-collar vitals as server-sent events
 #[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
@@ -3280,7 +3280,7 @@ impl StreamPetVitalsRequest {
   #[builder]
   pub fn new(
     pet_id: uuid::Uuid,
-    since: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<jiff::Timestamp>,
     credentials: ApiKeyAuthCredentials2,
   ) -> anyhow::Result<Self> {
     let request = Self {

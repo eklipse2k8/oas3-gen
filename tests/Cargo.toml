@@ -38,12 +38,12 @@ harness = false
 anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 bytes.workspace = true
-chrono.workspace = true
 criterion.workspace = true
 futures.workspace = true
 http.workspace = true
 indexmap.workspace = true
 inflections.workspace = true
+jiff.workspace = true
 mediatype.workspace = true
 oas3.workspace = true
 oas3-gen = { path = "../crates/oas3-gen" }
@@ -59,7 +59,7 @@ reqwest = { workspace = true, features = ["json", "multipart", "http2", "native-
 rstest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 syn.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros"] }

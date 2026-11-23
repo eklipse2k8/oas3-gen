@@ -356,17 +356,19 @@ The following keys select commonly customized formats:
 
 | Key | OpenAPI Format | Rust Field Type |
 |-----|----------------|-----------------|
-| `date_time` | `date-time` | [`chrono::DateTime<chrono::Utc>`][rustdoc-chrono-datetime] |
-| `date` | `date` | [`chrono::NaiveDate`][rustdoc-chrono-date] |
-| `time` | `time` | [`chrono::NaiveTime`][rustdoc-chrono-time] |
-| `duration` | `duration` | [`std::time::Duration`][rustdoc-duration] |
+| `date_time` | `date-time` | [`jiff::Timestamp`][rustdoc-jiff-timestamp] |
+| `date` | `date` | [`jiff::civil::Date`][rustdoc-jiff-date] |
+| `time` | `time` | [`jiff::civil::Time`][rustdoc-jiff-time] |
+| `duration` | `duration` | [`jiff::SignedDuration`][rustdoc-jiff-duration] |
 | `uuid` | `uuid` | [`uuid::Uuid`][rustdoc-uuid] |
 
-The date-time type uses [`chrono::Utc`][rustdoc-chrono-utc] as its time zone. For these
-examples, suppose your crate defines adapters named `DateTimeAdapter` and `DateAdapter`
-. Each adapter must implement [`serde_with::SerializeAs`][rustdoc-serialize-as] or
+By default, Jiff serializes timestamps as RFC 3339 strings in UTC and fixed
+durations as ISO 8601 strings such as `PT1.5S`.
+
+For these examples, suppose your crate defines adapters named `DateTimeAdapter` and
+`DateAdapter`. Each adapter must implement [`serde_with::SerializeAs`][rustdoc-serialize-as] or
 [`serde_with::DeserializeAs`][rustdoc-deserialize-as] as needed by the generated field.
-To use both adapters, repeat the flag:
+Repeat the flag to use both adapters.
 
 ```bash
 cargo run -- generate types -i petstore.json -o types.rs \
@@ -384,9 +386,9 @@ implementations:
 pub struct CollarTelemetry {
     /* ... */
     #[serde(rename = "recordedAt")]
-    pub recorded_at: chrono::DateTime<chrono::Utc>,
+    pub recorded_at: jiff::Timestamp,
     #[serde(rename = "recordedOn")]
-    pub recorded_on: Option<chrono::NaiveDate>,
+    pub recorded_on: Option<jiff::civil::Date>,
     /* ... */
 }
 ```
@@ -401,18 +403,16 @@ pub struct CollarTelemetry {
     /* ... */
     #[serde_as(as = "crate::DateTimeAdapter")]
     #[serde(rename = "recordedAt")]
-    pub recorded_at: chrono::DateTime<chrono::Utc>,
+    pub recorded_at: jiff::Timestamp,
     #[serde(rename = "recordedOn")]
-    pub recorded_on: Option<chrono::NaiveDate>,
+    pub recorded_on: Option<jiff::civil::Date>,
     /* ... */
 }
 ```
 
-Notice that `recorded_at` is still a
-[`chrono::DateTime<chrono::Utc>`][rustdoc-chrono-datetime] . The `DateTimeAdapter`
-controls its conversion during serialization and deserialization. The `recorded_on`
-field is unchanged because we haven't supplied a `date` override in this example. The
-generator also adds `#[serde_with::serde_as]` to any struct that uses an adapter.
+`DateTimeAdapter` controls how Serde reads and writes the `jiff::Timestamp` in
+`recorded_at`. The generator adds `#[serde_with::serde_as]` to each struct that
+uses an adapter.
 
 ### Handling Optional and Array Fields
 
@@ -425,7 +425,7 @@ pub struct AdoptionRequest {
     /* ... */
     #[serde_as(as = "Option<crate::DateTimeAdapter>")]
     #[serde(rename = "homeVisit")]
-    pub home_visit: Option<chrono::DateTime<chrono::Utc>>,
+    pub home_visit: Option<jiff::Timestamp>,
 }
 ```
 
@@ -434,19 +434,18 @@ An array of date-times would get `Vec<crate::DateTimeAdapter>` , and an optional
 You supply the adapter for one date-time value; the generator adds the surrounding
 container adapters.
 
-[rustdoc-chrono-date]: https://docs.rs/chrono/0.4.45/chrono/struct.NaiveDate.html
-[rustdoc-chrono-datetime]: https://docs.rs/chrono/0.4.45/chrono/struct.DateTime.html
-[rustdoc-chrono-time]: https://docs.rs/chrono/0.4.45/chrono/struct.NaiveTime.html
-[rustdoc-chrono-utc]: https://docs.rs/chrono/0.4.45/chrono/struct.Utc.html
 [rustdoc-default]: https://doc.rust-lang.org/std/default/trait.Default.html
-[rustdoc-deserialize-as]: https://docs.rs/serde_with/3.24.0/serde_with/trait.DeserializeAs.html
-[rustdoc-duration]: https://doc.rust-lang.org/std/time/struct.Duration.html
+[rustdoc-deserialize-as]: https://docs.rs/serde_with/3.25.0/serde_with/trait.DeserializeAs.html
 [rustdoc-hashmap]: https://doc.rust-lang.org/std/collections/struct.HashMap.html
 [rustdoc-indexmap-map]: https://docs.rs/indexmap/2.14.2/indexmap/map/struct.IndexMap.html
 [rustdoc-indexmap-set]: https://docs.rs/indexmap/2.14.2/indexmap/set/struct.IndexSet.html
+[rustdoc-jiff-date]: https://docs.rs/jiff/1.0.2/jiff/civil/struct.Date.html
+[rustdoc-jiff-duration]: https://docs.rs/jiff/1.0.2/jiff/struct.SignedDuration.html
+[rustdoc-jiff-time]: https://docs.rs/jiff/1.0.2/jiff/civil/struct.Time.html
+[rustdoc-jiff-timestamp]: https://docs.rs/jiff/1.0.2/jiff/struct.Timestamp.html
 [rustdoc-option]: https://doc.rust-lang.org/std/option/enum.Option.html
-[rustdoc-serde-as]: https://docs.rs/serde_with/3.24.0/serde_with/attr.serde_as.html
-[rustdoc-serialize-as]: https://docs.rs/serde_with/3.24.0/serde_with/trait.SerializeAs.html
+[rustdoc-serde-as]: https://docs.rs/serde_with/3.25.0/serde_with/attr.serde_as.html
+[rustdoc-serialize-as]: https://docs.rs/serde_with/3.25.0/serde_with/trait.SerializeAs.html
 [rustdoc-u32]: https://doc.rust-lang.org/std/primitive.u32.html
 [rustdoc-uuid]: https://docs.rs/uuid/1.26.1/uuid/struct.Uuid.html
 [rustdoc-validate]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html

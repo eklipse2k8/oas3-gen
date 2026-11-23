@@ -49,13 +49,11 @@ oas3-gen-support = { path = "crates/oas3-gen-support", version = "0.29.1" }
 any_ascii = { version = "0.3" }
 anyhow = { version = "1.0" }
 axum = { version = "0.8.5" }
-axum-core = { version = "0.5" }
 axum-extra = { version = "0.12", features = ["cookie"] }
 better_default = { version = "1.0" }
-blake3 = { version = "1.8", features = ["neon", "traits-preview"] }
+blake3 = { version = "1.8", features = ["neon"] }
 bon = { version = "3.10", features = ["implied-bounds"] }
 bytes = { version = "1.12" }
-chrono = { version = "0.4.42", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4.6", features = ["derive", "color"] }
 comfy-table = { version = "8.0" }
 criterion = { version = "0.8" }
@@ -63,17 +61,17 @@ crossterm = { version = "0.29", default-features = false }
 cruet = { version = "1.0" }
 fmmap = { version = "0.5", features = ["tokio"] }
 futures = { version = "0.3" }
-futures-core = { version = "0.3" }
 futures-util = { version = "0.3", default-features = false }
 http = { version = "1.5" }
 indexmap = { version = "2.14", features = ["serde"] }
 inflections = { version = "1.1" }
 itertools = { version = "0.15" }
+jiff = { version = "1.0" }
 json-canon = { version = "0.1" }
 memchr = { version = "2.8" }
-mediatype = { version = "0.23", features = ["serde"] }
+mediatype = { version = "0.23" }
 num-format = { version = "0.4" }
-oas3 = { version = "0.22", features = ["yaml-spec"] }
+oas3 = { version = "0.22" }
 petgraph = { version = "0.8" }
 prettyplease = { version = "0.3" }
 proc-macro2 = { version = "1.0" }
@@ -83,19 +81,19 @@ quote = { version = "1.0" }
 regex = { version = "1.13" }
 reqwest = { version = "0.13", default-features = false }
 reqwest_cookie_store = { version = "0.10" }
-rstest = { version = "0.27" }
+rstest = { version = "0.29" }
 secrecy = { version = "0.10" }
 serde = { version = "1.0", features = ["derive"] }
 serde_html_form = { version = "0.4", default-features = false, features = ["ser", "std"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_json = { version = "1.0" }
 serde_path_to_error = { version = "0.1" }
-serde_with = { version = "3.24", features = ["base64", "chrono"] }
+serde_with = { version = "3.25", default-features = false }
 string_cache = { version = "0.11", features = ["serde"] }
 strum = { version = "0.28", features = ["derive"] }
 syn = { version = "3.0", features = ["full", "parsing"] }
 tempfile = { version = "3.27" }
 thiserror = { version = "2.0" }
-tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "fs", "io-std", "io-util", "macros", "process"] }
+tokio = { version = "1.53", default-features = false, features = ["rt-multi-thread", "fs", "io-util", "macros", "process"] }
 toml = { version = "1.1.8", default-features = false, features = ["display", "serde"] }
 uuid = { version = "1.28", features = ["serde"] }
 yaml_serde = { version = "0.10" }

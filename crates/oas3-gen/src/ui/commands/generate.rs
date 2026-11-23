@@ -3,8 +3,8 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use chrono::{Local, Timelike};
 use crossterm::style::Stylize;
+use jiff::ZonedDateTime;
 
 use crate::{
   generator::{
@@ -21,7 +21,7 @@ use crate::{
 };
 
 fn format_timestamp() -> String {
-  let now = Local::now();
+  let now = ZonedDateTime::now();
   format!("[{:02}:{:02}:{:02}]", now.hour(), now.minute(), now.second())
 }
 
