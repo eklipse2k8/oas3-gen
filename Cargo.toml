@@ -33,6 +33,7 @@ opt-level = 3
 panic = "abort"
 split-debuginfo = "packed"
 strip = "symbols"
+trim-paths = "object"
 
 [profile.dev]
 debug = true
