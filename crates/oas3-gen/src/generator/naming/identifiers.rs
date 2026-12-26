@@ -135,6 +135,8 @@ pub fn unraw(ident: &str) -> &str {
 }
 
 /// Ensures a snake_case identifier is unique by appending `_2`, `_3`, etc. if needed.
+///
+/// A suffixed name is never a keyword, so it drops any `r#` prefix: `r#type` becomes `type_2`.
 pub fn ensure_unique_snake_case_id<F>(base_id: &str, is_taken: F) -> String
 where
   F: Fn(&str) -> bool,
@@ -143,9 +145,10 @@ where
     return base_id.to_string();
   }
 
+  let stem = unraw(base_id);
   let mut counter = 2;
   loop {
-    let candidate = format!("{base_id}_{counter}");
+    let candidate = format!("{stem}_{counter}");
     if !is_taken(&candidate) {
       return candidate;
     }

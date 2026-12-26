@@ -299,11 +299,13 @@ where
 }
 
 impl FieldDef {
-  /// Renames the field to the specified new name.
+  /// Renames the Rust field and keeps the name it serializes under.
   #[must_use]
-  pub fn renamed_to(self, new_name: &str) -> Self {
+  pub fn renamed_to(self, new_name: FieldNameToken) -> Self {
     let mut new_field = self;
-    new_field.name = FieldNameToken::from_raw(new_name);
+    let serde_name = new_field.serde_name().to_string();
+    new_field.serde_attrs.insert(SerdeAttribute::Rename(serde_name));
+    new_field.name = new_name;
     new_field
   }
 
