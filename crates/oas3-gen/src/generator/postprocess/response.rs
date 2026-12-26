@@ -10,7 +10,7 @@ use crate::generator::{
     MethodNameToken, OperationInfo, OperationResponse, ResponseEnumDef, ResponseEnumVariant, ResponseHeadersRef,
     ResponseMediaType, ResponseParam, ResponsePayload, ResponseStatusCategory, ResponseUnionDef, ResponseUnionVariant,
     ResponseVariant, RustPrimitive, RustType, StatusCodeToken, StatusHandler, StructDef, StructKind, StructMethod,
-    StructToken, TypeRef, VariantMapping,
+    StructToken, TextForm, TypeRef, VariantMapping,
   },
   converter::{GenerationTarget, requests::sent_media_type},
   naming::{
@@ -312,14 +312,15 @@ impl ResponseProcessor {
     };
 
     for ((index, _), member) in keyed.into_iter().zip(members) {
-      let parses_text = variants[index]
+      let text_form = variants[index]
         .schema_type
         .as_ref()
-        .is_some_and(|body| can_write_as(ContentCategory::Text, body, lookup));
+        .map(|body| text_form(body, lookup))
+        .unwrap_or_default();
       variants[index].mapping = VariantMapping::builder()
         .payload(class)
         .maybe_union_variant(member)
-        .parses_text(parses_text)
+        .text_form(text_form)
         .build();
     }
 
@@ -502,6 +503,17 @@ fn can_write_as(category: ContentCategory, body: &TypeRef, types: TypeLookup<'_>
     RustPrimitive::String => true,
     RustPrimitive::Unit | RustPrimitive::Duration => false,
     _ => category == ContentCategory::Text,
+  }
+}
+
+/// How a client reads a body of this type from text. An alias is judged by the type it names.
+fn text_form(body: &TypeRef, types: TypeLookup<'_>) -> TextForm {
+  if !can_write_as(ContentCategory::Text, body, types) {
+    TextForm::None
+  } else if resolve_alias(body, types).is_some_and(TypeRef::is_string_like) {
+    TextForm::Verbatim
+  } else {
+    TextForm::Parsed
   }
 }
 

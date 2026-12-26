@@ -318,8 +318,9 @@ pub struct WithHeaders<Headers, Body> {
 
 A header field is optional unless every status in its class marks it as required. If an
 optional header is missing or can't be parsed, its value is `None` . For a list of
-values, one invalid element makes the whole list `None` . A missing or invalid required
-response header causes `parse_response` to return an error.
+values, one invalid element makes the whole list `None` . Empty elements and the
+whitespace around each element are ignored, so an empty header is an empty list. A
+missing or invalid required response header causes `parse_response` to return an error.
 
 Operations with the same header fields share a header struct. The generator names that
 struct after its headers, as in `XNextHeaders` or `ETagAndXCacheHeaders` , and adds a
@@ -406,9 +407,9 @@ Rust type:
 | `text/event-stream` | A stream of events, described below |
 
 For a text response, the client keeps string and byte bodies unchanged. It parses other
-types through `FromStr` when they have a text representation; the server uses `Display`
-to write those values. Objects and other types without a text representation are encoded
-and decoded as JSON.
+types through `FromStr` when they have a text representation, ignoring whitespace at
+either end of the body; the server uses `Display` to write those values. Objects and
+other types without a text representation are encoded and decoded as JSON.
 
 For example, `getPetCard` returns its kennel card as `text/plain` , so it returns
 `ApiResponse<String, Problem>` . `getPetPhoto` returns `image/png` and produces

@@ -92,8 +92,10 @@ variants separately.
 ### Example: `--enum-mode relaxed`
 
 Use `relaxed` when you want to accept values regardless of ASCII letter case. The
-generator merges the variants and writes a [`Deserialize`][rustdoc-serde-deserialize]
-implementation that converts input to ASCII lowercase before matching:
+generator merges the variants and writes a [`FromStr`][rustdoc-from-str] implementation
+that converts input to ASCII lowercase before matching. The
+[`Deserialize`][rustdoc-serde-deserialize] implementation reads a string and parses it
+with `FromStr`:
 
 ```rust
 #[derive(Debug, Clone, Serialize)]
@@ -104,17 +106,24 @@ pub enum Status {
     Pending,
 }
 
+impl core::str::FromStr for Status {
+    type Err = String;
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "active" => Ok(Self::Active),
+            "pending" => Ok(Self::Pending),
+            _ => Err(format!("unknown variant '{}', expected one of: {}", s, "ACTIVE, PENDING")),
+        }
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Status {
     fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
-        match s.to_ascii_lowercase().as_str() {
-            "active" => Ok(Self::Active),
-            "pending" => Ok(Self::Pending),
-            _ => Err(serde::de::Error::unknown_variant(&s, &["ACTIVE", "PENDING"])),
-        }
+        s.parse().map_err(serde::de::Error::custom)
     }
 }
 ```
@@ -122,6 +131,45 @@ impl<'de> serde::Deserialize<'de> for Status {
 This version accepts both `"PENDING"` and `"pending"` as `Status::Pending` , as well as
 the different spellings of `"ACTIVE"` . Serialization still uses the declared name shown
 in the `#[serde(rename)]` attribute.
+
+Generated servers also read header and cookie parameters with `FromStr`, so a parameter
+accepts the same spellings wherever the request carries it.
+
+The last `match` arm rejects any value the schema doesn't list. Relaxed mode replaces
+that error with a fallback when a listed value becomes a variant named `Unknown` or
+`Other`. Let's look at a schema that lists `"unknown"`:
+
+```json
+{
+  "type": "string",
+  "enum": ["active", "inactive", "unknown"]
+}
+```
+
+This time, the last arm of `FromStr` selects `Unknown`:
+
+```rust
+impl core::str::FromStr for Status {
+    type Err = String;
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "active" => Ok(Self::Active),
+            "inactive" => Ok(Self::Inactive),
+            "unknown" => Ok(Self::Unknown),
+            _ => Ok(Self::Unknown),
+        }
+    }
+}
+```
+
+An unlisted value such as `"paused"` becomes `Status::Unknown`, whether it arrives in a
+JSON body or a header. The variant doesn't keep the original text, so serializing it
+writes `"unknown"`. To keep the text, describe the schema as a
+[non-exhaustive enum](#non-exhaustive-enums) instead.
+
+If an enum has both variants, the fallback is the one declared first in the generated
+enum. The `merge` and `preserve` modes don't use a fallback, and neither do enums that
+read JSON numbers or booleans.
 
 ## Enum Layout
 

@@ -209,11 +209,19 @@ impl ToTokens for HeaderFieldExtractionFragment<'_> {
   }
 }
 
+/// The items of the comma-separated list bound as `value`, without the whitespace around each
+/// one or the empty items [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.1.2)
+/// tells recipients to ignore.
+pub fn list_items() -> TokenStream {
+  quote! { value.split(',').map(|item| item.trim()).filter(|item| !item.is_empty()) }
+}
+
 fn header_parse_adapter(ty: &TypeRef) -> TokenStream {
   if ty.is_string_like() {
     quote! { .map(|value| value.to_string()) }
   } else if ty.is_array {
-    quote! { .and_then(|value| value.split(',').map(|s| s.trim().parse().ok()).collect()) }
+    let items = list_items();
+    quote! { .and_then(|value| #items.map(|item| item.parse().ok()).collect()) }
   } else {
     quote! { .and_then(|value| value.parse().ok()) }
   }

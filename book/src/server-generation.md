@@ -371,7 +371,9 @@ testing extraction and rejection behavior.
 An operation's cookie parameters arrive in the request's `cookie` field. The handler
 parses them from the `Cookie` header and percent-decodes each value before calling your
 service. A value that isn't valid percent-encoded UTF-8 counts as missing. An array
-cookie with no items, sent as `name=` , arrives as an empty list. The petstore's
+cookie with no items, sent as `name=` , arrives as an empty list. An array of strings
+keeps each item's text as sent. Arrays of other types, such as numbers and enums, ignore
+empty items and the whitespace around each one. The petstore's
 `getPetCard` operation declares two optional cookies, so your `get_pet_card()` method
 reads `request.cookie.card_theme` and `request.cookie.recently_viewed` .
 

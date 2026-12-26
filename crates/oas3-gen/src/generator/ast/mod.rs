@@ -193,14 +193,25 @@ impl ResponsePayload {
   }
 }
 
+/// How a client reads a type from a text body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextForm {
+  /// The type has no text form, so the body decodes as JSON.
+  #[default]
+  None,
+  /// The type is a string, which holds the text unchanged.
+  Verbatim,
+  /// The type parses from the text with `FromStr`.
+  Parsed,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
 pub struct VariantMapping {
   #[builder(default)]
   pub payload: ResponsePayload,
   pub union_variant: Option<EnumVariantToken>,
-  /// Whether a text body parses with `FromStr` rather than decoding as JSON.
   #[builder(default)]
-  pub parses_text: bool,
+  pub text_form: TextForm,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
@@ -915,10 +926,18 @@ impl EnumDef {
     self.variants.iter().position(|v| v.default).unwrap_or(0)
   }
 
+  /// Variant that parsing selects for a value the spec doesn't list: the first one named
+  /// `Unknown` or `Other`
+  ///
+  /// `None` for a case-sensitive enum and for one that reads JSON numbers or booleans
   #[must_use]
   pub fn fallback_variant(&self) -> Option<&VariantDef> {
     const FALLBACK_NAMES: &[&str] = &["Unknown", "Other"];
-    self.variants.iter().find(|v| FALLBACK_NAMES.contains(&v.name.as_str()))
+    self
+      .variants
+      .iter()
+      .find(|v| FALLBACK_NAMES.contains(&v.name.as_str()))
+      .filter(|_| self.case_insensitive && self.scalar_repr.is_none())
   }
 
   /// Catch-all variant of a non-exhaustive enum, e.g. `Other(String)`

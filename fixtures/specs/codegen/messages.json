@@ -7,7 +7,8 @@
         "operationId": "getMessage",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "limit", "in": "query", "schema": { "type": "integer" } }
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+          { "name": "labels", "in": "cookie", "schema": { "type": "array", "items": { "type": "string" } } }
         ],
         "responses": {
           "200": { "description": "any type", "content": { "*/*": { "schema": { "$ref": "#/components/schemas/Message" } } } },

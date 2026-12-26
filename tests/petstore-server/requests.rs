@@ -166,6 +166,52 @@ async fn an_explicit_null_in_a_nullable_member_reaches_the_service_as_none(
 }
 
 #[rstest]
+#[case::header_list(
+  |petstore: &Petstore| petstore
+    .raw(Method::GET, "/pets")
+    .header("x-compatibility-date", "2026-06-09")
+    .header("x-only", "cat,, small_mammal,"),
+  |received: &Received| matches!(
+    received,
+    Received::ListPets(request)
+      if request.header.x_only == Some(vec![server::Species::Cat, server::Species::SmallMammal])
+  ),
+)]
+#[case::empty_header_list(
+  |petstore: &Petstore| petstore
+    .raw(Method::GET, "/pets")
+    .header("x-compatibility-date", "2026-06-09")
+    .header("x-only", ""),
+  |received: &Received| matches!(received, Received::ListPets(request) if request.header.x_only == Some(vec![])),
+)]
+#[case::cookie_list(
+  |petstore: &Petstore| petstore
+    .raw(Method::GET, &format!("/pets/{PET_ID}/card"))
+    .api_key()
+    .header(COOKIE, format!("recentlyViewed={PET_ID}, {PET_ID},")),
+  |received: &Received| matches!(
+    received,
+    Received::GetPetCard(request)
+      if request.cookie.recently_viewed.as_ref().is_some_and(|viewed| viewed.len() == 2)
+  ),
+)]
+#[tokio::test]
+async fn list_parameters_ignore_empty_items_and_surrounding_whitespace(
+  #[future(awt)] petstore: Petstore,
+  #[case] request: fn(&Petstore) -> RequestBuilder,
+  #[case] decoded: fn(&Received) -> bool,
+) -> anyhow::Result<()> {
+  seed_pet(&petstore);
+
+  let reply = send(request(&petstore)).await?;
+
+  assert!(reply.status.is_success(), "{} {}", reply.status, reply.text());
+  let received = petstore.service.last_received();
+  assert!(received.as_ref().is_some_and(decoded), "{received:?}");
+  Ok(())
+}
+
+#[rstest]
 #[tokio::test]
 async fn schema_constraints_are_left_for_the_service_to_enforce(
   #[future(awt)] petstore: Petstore,
