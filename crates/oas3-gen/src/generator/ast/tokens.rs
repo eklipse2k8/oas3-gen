@@ -9,7 +9,7 @@ pub use string_cache::DefaultAtom;
 use syn::{Ident, LitStr};
 
 use crate::generator::naming::identifiers::{
-  to_http_header_name, to_rust_const_name, to_rust_field_name, to_rust_type_name,
+  to_http_header_name, to_rust_const_name, to_rust_field_name, to_rust_type_name, unraw,
 };
 
 macro_rules! define_ident_token {
@@ -46,6 +46,13 @@ macro_rules! define_ident_token {
       #[must_use]
       pub fn as_str(&self) -> &str {
         &self.0
+      }
+
+      /// Returns the identifier without any `r#` prefix: `type` for `r#type`. Serde derives
+      /// use this form as a field's key.
+      #[must_use]
+      pub fn unraw(&self) -> &str {
+        unraw(&self.0)
       }
     }
 
@@ -112,7 +119,7 @@ macro_rules! define_ident_token {
 
     impl IdentFragment for $name {
       fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        Display::fmt(self, f)
+        Display::fmt(self.unraw(), f)
       }
 
       fn span(&self) -> Option<Span> {

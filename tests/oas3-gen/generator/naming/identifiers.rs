@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use oas3_gen::generator::{
-  ast::{RegexKey, StructToken, tokens::ConstToken},
+  ast::{FieldNameToken, RegexKey, StructToken, tokens::ConstToken},
   naming::identifiers::{
     builder_setter_name, ensure_unique, split_pascal_case, strip_parent_prefix, to_rust_field_name, to_rust_type_name,
   },
@@ -24,7 +24,8 @@ fn is_identifier(name: &str) -> bool {
 }
 
 fn regex_const_name((type_name, field_name): (&str, &str)) -> String {
-  ConstToken::from(&RegexKey::for_struct(&StructToken::from_raw(type_name), field_name)).to_string()
+  let field = FieldNameToken::from_raw(field_name);
+  ConstToken::from(&RegexKey::for_struct(&StructToken::from_raw(type_name), &field)).to_string()
 }
 
 #[rstest]
@@ -121,6 +122,7 @@ fn identifiers_follow_rust_naming_conventions() {
     &[
       (("foo.bar", "baz"), "REGEX_FOO_BAR_BAZ"),
       (("1a", "2b"), "REGEX_T1A_2B"),
+      (("Thing", "type"), "REGEX_THING_TYPE"),
     ],
   );
   assert_converts(

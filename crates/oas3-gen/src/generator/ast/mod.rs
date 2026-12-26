@@ -548,7 +548,7 @@ impl OperationInfo {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ParameterLocation {
   #[default]
   Path,

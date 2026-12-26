@@ -86,6 +86,8 @@ fn paths_parse_into_axum_routes_or_explain_malformed_templates() {
       &[("api-version", "api_version")],
       Ok("/files/v{api_version}.json [LM]"),
     ),
+    ("/items/{type}", &[("type", "r#type")], Ok("/items/{type} [LP]")),
+    ("/refs/{ref}.json", &[("ref", "r#ref")], Ok("/refs/{ref}.json [LM]")),
     ("/{major}.{minor}", &[], Ok("/{major}.{minor} [M]")),
     ("/{a}{b}/{c}", &[], Ok("/{a}{b}/{c} [MP]")),
     (

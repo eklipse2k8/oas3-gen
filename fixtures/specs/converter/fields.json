@@ -14,7 +14,10 @@
           "sploot-id": { "type": "string", "deprecated": true },
           "sploot_id": { "type": "string" },
           "old-name": { "type": "string", "deprecated": true },
-          "old_name": { "type": "string", "deprecated": true }
+          "old_name": { "type": "string", "deprecated": true },
+          "type": { "type": "string" },
+          "Type": { "type": "string" },
+          "type_2": { "type": "string" }
         }
       },
       "Stamps": {

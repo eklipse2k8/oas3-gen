@@ -1,5 +1,6 @@
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
+use indexmap::IndexMap;
 use itertools::Itertools;
 use oas3::spec::{Operation, Parameter, ParameterIn, ParameterStyle};
 
@@ -59,29 +60,38 @@ impl ParameterConverter {
   /// Converts all parameters for an operation.
   ///
   /// Collects parameters from both path-level and operation-level definitions,
-  /// synthesizes missing path parameters, and groups them into nested structs.
+  /// synthesizes missing path parameters, numbers names that collide within a
+  /// location, and groups the fields into nested structs.
   pub fn convert_all(&self, request_name: &str, path: &str, operation: &Operation) -> anyhow::Result<ConvertedParams> {
     let mut collector = Collector::new(request_name);
+    let mut fields = vec![];
     let mut inline_types = vec![];
     let mut warnings = vec![];
-    let mut declared_path_params = HashSet::new();
+    let mut template_fields = Self::template_fields(path);
 
     for param in self.collect_parameters(path, operation) {
       let location: ParameterLocation = param.location.into();
 
-      if location == ParameterLocation::Path {
-        declared_path_params.insert(param.name.clone());
-      }
-
       let parent_name = collector.parent_name(location);
 
-      let (field, types) = self.convert_parameter(&param, location, parent_name, &mut warnings)?;
+      let (mut field, types) = self.convert_parameter(&param, location, parent_name, &mut warnings)?;
       inline_types.extend(types);
-      collector.insert(location, field);
+
+      if location == ParameterLocation::Path
+        && let Some(template_field) = template_fields.shift_remove(&param.name)
+      {
+        field.name = template_field.name;
+      }
+
+      fields.push(field);
     }
 
-    for field in Self::synthesize_missing_fields(path, &declared_path_params) {
-      collector.insert(ParameterLocation::Path, field);
+    fields.extend(template_fields.into_values());
+
+    for field in FieldConverter::number_duplicate_names(fields) {
+      if let Some(location) = field.parameter_location {
+        collector.insert(location, field);
+      }
     }
 
     let (main_fields, nested_structs, all_fields) = collector.finish();
@@ -97,18 +107,20 @@ impl ParameterConverter {
 
   /// Collects parameters from both path-level and operation-level definitions.
   ///
-  /// Operation parameters override path parameters with the same name and location.
+  /// A parameter overrides an earlier one with the same name and location, and header names
+  /// match in any case.
   /// Header parameters in [`IGNORED_HEADER_PARAMETERS`] are left out.
   fn collect_parameters(&self, path: &str, operation: &Operation) -> Vec<Parameter> {
     let spec = self.context.graph().spec();
+    let path_item = spec.paths.as_ref().and_then(|p| p.get(path));
+    let declared = path_item
+      .into_iter()
+      .flat_map(|item| &item.parameters)
+      .chain(&operation.parameters);
     let mut params = vec![];
 
-    if let Some(path_item) = spec.paths.as_ref().and_then(|p| p.get(path)) {
-      params.extend(path_item.parameters.iter().resolve_all(spec));
-    }
-
-    for param in operation.parameters.iter().resolve_all(spec) {
-      params.retain(|p| p.location != param.location || p.name != param.name);
+    for param in declared.resolve_all(spec) {
+      params.retain(|p| !Self::is_same_parameter(p, &param));
       params.push(param);
     }
 
@@ -121,15 +133,30 @@ impl ParameterConverter {
     params
   }
 
-  /// Creates field definitions for path template variables missing from declared parameters.
+  fn is_same_parameter(a: &Parameter, b: &Parameter) -> bool {
+    a.location == b.location
+      && if a.location == ParameterIn::Header {
+        a.name.eq_ignore_ascii_case(&b.name)
+      } else {
+        a.name == b.name
+      }
+  }
+
+  /// Creates a `String` field for each path template variable, keyed by variable name.
   ///
-  /// For paths like `/users/{id}/posts/{postId}`, if `postId` is not declared,
-  /// synthesizes a `String` field for it.
-  fn synthesize_missing_fields(path: &str, declared: &HashSet<String>) -> impl Iterator<Item = FieldDef> {
-    ParsedPath::extract_template_params(path)
-      .filter(|name| !declared.contains(*name))
+  /// Declared parameters take their field name from here, and variables that no parameter
+  /// declares keep the field as it is. Names that collide are numbered in template order,
+  /// because axum rejects a path whose operations name the same segment differently.
+  fn template_fields(path: &str) -> IndexMap<String, FieldDef> {
+    let fields = ParsedPath::extract_template_params(path)
       .unique()
       .map(|name| FieldDef::builder().synthesized_path_param(name).build())
+      .collect::<Vec<_>>();
+
+    FieldConverter::number_duplicate_names(fields)
+      .into_iter()
+      .filter_map(|field| field.original_name.clone().map(|name| (name, field)))
+      .collect()
   }
 
   /// Converts a single OpenAPI parameter into a field definition.
@@ -153,7 +180,7 @@ impl ParameterConverter {
         .parameter(param, location)
         .rust_type(TypeRef::new("String").with_option())
         .build();
-      return Ok((field, vec![]));
+      return Ok((Self::with_query_attributes(field, param), vec![]));
     };
 
     let is_required = location == ParameterLocation::Path || param.required.unwrap_or(false);
@@ -167,21 +194,27 @@ impl ParameterConverter {
       resolved.type_ref.with_option()
     };
 
-    let mut field = FieldDef::builder()
+    let field = FieldDef::builder()
       .name(FieldNameToken::from_raw(&param.name))
       .parameter_with_schema(param, location, &resolved.schema)
       .rust_type(rust_type)
       .validation_attrs(resolved.validation_attrs)
       .build();
 
-    if location == ParameterLocation::Query {
-      let explode = param
-        .explode
-        .unwrap_or(matches!(param.style, None | Some(ParameterStyle::Form)));
-      field = field.with_serde_attributes(explode, param.style);
+    Ok((Self::with_query_attributes(field, param), resolved.inline_types))
+  }
+
+  /// Applies the serialization attributes of a query parameter, and leaves fields for other
+  /// locations unchanged.
+  fn with_query_attributes(field: FieldDef, param: &Parameter) -> FieldDef {
+    if field.parameter_location != Some(ParameterLocation::Query) {
+      return field;
     }
 
-    Ok((field, resolved.inline_types))
+    let explode = param
+      .explode
+      .unwrap_or(matches!(param.style, None | Some(ParameterStyle::Form)));
+    field.with_serde_attributes(explode, param.style)
   }
 }
 

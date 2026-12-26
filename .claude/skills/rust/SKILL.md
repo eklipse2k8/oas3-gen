@@ -29,6 +29,10 @@ Add no docs, comments, or type annotations to code the change doesn't touch.
   boundaries only: CLI input and the parsed spec. Trust internal invariants.
 - No helpers or abstractions for one-time operations; no designing for
   hypothetical spec features.
+- Logic about a type lives on that type, as `FieldNameToken::unraw` does. When a
+  change needs an operation that's already written by hand elsewhere, add it
+  once as a method and move every copy to it. A smaller diff is no reason to add
+  another copy.
 
 ## Collections
 

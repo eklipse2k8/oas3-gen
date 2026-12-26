@@ -1,0 +1,36 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Parameters", "version": "1.0.0" },
+  "paths": {
+    "/twins/{type}/{Type}": {
+      "parameters": [
+        { "name": "type", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "Type", "in": "path", "required": true, "schema": { "type": "string", "deprecated": true } },
+        { "name": "X-Twin-ID", "in": "header", "required": true, "schema": { "type": "string" } },
+        { "name": "X-Trace", "in": "header", "schema": { "type": "string" } },
+        { "name": "x-trace", "in": "header", "schema": { "type": "string" } }
+      ],
+      "put": {
+        "operationId": "replaceTwins",
+        "parameters": [
+          { "name": "type", "in": "path", "required": true, "schema": { "type": "integer", "format": "int32" } },
+          { "name": "X-Twin-Id", "in": "header", "schema": { "type": "string" } }
+        ],
+        "responses": { "204": { "description": "replaced" } }
+      },
+      "get": {
+        "operationId": "compareTwins",
+        "parameters": [
+          { "name": "Filter-By", "in": "query", "content": { "text/plain": { "schema": { "type": "string" } } } },
+          { "name": "filter_by", "in": "query", "schema": { "type": "string" } },
+          { "name": "filterBy", "in": "query", "content": { "text/plain": { "schema": { "type": "string" } } } },
+          { "name": "Foo", "in": "query", "schema": { "type": "string" } },
+          { "name": "foo", "in": "query", "schema": { "type": "string" } },
+          { "name": "foo_2", "in": "query", "schema": { "type": "string" } },
+          { "name": "type", "in": "cookie", "schema": { "type": "string" } }
+        ],
+        "responses": { "204": { "description": "compared" } }
+      }
+    }
+  }
+}

@@ -1,7 +1,4 @@
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  rc::Rc,
-};
+use std::{collections::BTreeSet, rc::Rc};
 
 use anyhow::Context as _;
 use itertools::{Either, Itertools};
@@ -16,6 +13,7 @@ use crate::{
       ValidationAttribute,
     },
     converter::ConverterContext,
+    naming::identifiers::ensure_unique_snake_case_id,
     schema_registry::DiscriminatorMapping,
   },
   utils::{SchemaExt, SchemaInspect},
@@ -356,8 +354,8 @@ impl FieldConverter {
   ///
   /// When multiple properties map to the same Rust field name (e.g., `foo-bar`
   /// and `foo_bar` both become `foo_bar`), this removes deprecated duplicates
-  /// when a non-deprecated version exists, then appends `_2`, `_3`, etc.
-  /// to remaining duplicates.
+  /// when a non-deprecated version exists, then numbers the remaining duplicates
+  /// with [`Self::number_duplicate_names`].
   pub fn deduplicate_names(fields: Vec<FieldDef>) -> Vec<FieldDef> {
     let duplicate_names = fields
       .iter()
@@ -383,24 +381,38 @@ impl FieldConverter {
         }
       });
 
-    let mut occurrence = BTreeMap::<FieldNameToken, usize>::new();
+    let kept = fields
+      .into_iter()
+      .filter(|field| !(field.deprecated && deprecated.contains(&field.name) && non_deprecated.contains(&field.name)))
+      .collect::<Vec<_>>();
+
+    Self::number_duplicate_names(kept)
+  }
+
+  /// Appends `_2`, `_3`, etc. to fields that repeat an earlier field's Rust name, skipping
+  /// names that other fields have.
+  ///
+  /// Parameters collide only within one location, because each location has its own struct.
+  pub fn number_duplicate_names(fields: Vec<FieldDef>) -> Vec<FieldDef> {
+    let mut taken = fields
+      .iter()
+      .map(|field| (field.parameter_location, field.name.clone()))
+      .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
 
     fields
       .into_iter()
-      .filter_map(|field| {
-        let name = field.name.clone();
-
-        if field.deprecated && deprecated.contains(&name) && non_deprecated.contains(&name) {
-          return None;
+      .map(|field| {
+        let location = field.parameter_location;
+        if seen.insert((location, field.name.clone())) {
+          return field;
         }
 
-        let n = *occurrence.entry(name.clone()).and_modify(|n| *n += 1).or_insert(1);
-
-        if n > 1 {
-          Some(field.renamed_to(&format!("{name}_{n}")))
-        } else {
-          Some(field)
-        }
+        let unique_name = FieldNameToken::from_raw(ensure_unique_snake_case_id(field.name.as_str(), |id| {
+          taken.contains(&(location, FieldNameToken::from_raw(id)))
+        }));
+        taken.insert((location, unique_name.clone()));
+        field.renamed_to(unique_name)
       })
       .collect()
   }

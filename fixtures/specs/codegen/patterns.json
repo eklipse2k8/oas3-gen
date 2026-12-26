@@ -1,0 +1,31 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Patterns", "version": "1.0.0" },
+  "paths": {
+    "/pets": {
+      "post": {
+        "operationId": "addPet",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Pet" } } }
+        },
+        "responses": { "204": { "description": "added" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Pet": {
+        "type": "object",
+        "properties": {
+          "owner": { "$ref": "#/components/schemas/PetOwner" },
+          "owner_type": { "type": "string", "pattern": "^[a-z]+$" }
+        }
+      },
+      "PetOwner": {
+        "type": "object",
+        "properties": { "type": { "type": "string", "pattern": "^[0-9]+$" } }
+      }
+    }
+  }
+}

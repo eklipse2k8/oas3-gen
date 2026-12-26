@@ -27,7 +27,10 @@ fn colliding_property_names_get_numbered_and_deprecated_duplicates_drop() {
       ("loaf_3", Some("LOAF")),
       ("sploot_id", None),
       ("old_name", Some("old-name")),
-      ("old_name_2", None),
+      ("old_name_2", Some("old_name")),
+      ("r#type", Some("type")),
+      ("type_3", Some("Type")),
+      ("type_2", None),
     ]
   );
 }

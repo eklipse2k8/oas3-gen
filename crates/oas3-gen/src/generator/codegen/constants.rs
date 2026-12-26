@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 
-use crate::generator::ast::{RegexKey, RustType, ValidationAttribute, constants::HttpHeaderRef, tokens::ConstToken};
+use crate::generator::{
+  ast::{RegexKey, RustType, ValidationAttribute, constants::HttpHeaderRef, tokens::ConstToken},
+  naming::identifiers::ensure_unique_snake_case_id,
+};
 
 #[derive(Clone, Debug)]
 pub struct RegexConstantFragment {
@@ -53,11 +56,13 @@ impl RegexConstantsResult {
           continue;
         };
 
-        let key = RegexKey::for_struct(&def.name, field.name.as_str());
+        let key = RegexKey::for_struct(&def.name, &field.name);
         let const_token = match pattern_to_const.entry(pattern.clone()) {
           Entry::Occupied(entry) => entry.get().clone(),
           Entry::Vacant(entry) => {
-            let token = ConstToken::from(&key);
+            let token = ConstToken::new(ensure_unique_snake_case_id(ConstToken::from(&key).as_str(), |name| {
+              const_defs.contains_key(&ConstToken::new(name))
+            }));
             const_defs.insert(token.clone(), pattern.clone());
             entry.insert(token.clone());
             token

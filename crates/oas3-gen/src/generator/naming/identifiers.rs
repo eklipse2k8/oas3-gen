@@ -129,7 +129,14 @@ pub fn ensure_unique(base_name: &str, used_names: &BTreeSet<String>) -> String {
   }
 }
 
+/// Returns an identifier without any `r#` prefix: `type` for `r#type`.
+pub fn unraw(ident: &str) -> &str {
+  ident.strip_prefix("r#").unwrap_or(ident)
+}
+
 /// Ensures a snake_case identifier is unique by appending `_2`, `_3`, etc. if needed.
+///
+/// A suffixed name is never a keyword, so it drops any `r#` prefix: `r#type` becomes `type_2`.
 pub fn ensure_unique_snake_case_id<F>(base_id: &str, is_taken: F) -> String
 where
   F: Fn(&str) -> bool,
@@ -138,9 +145,10 @@ where
     return base_id.to_string();
   }
 
+  let stem = unraw(base_id);
   let mut counter = 2;
   loop {
-    let candidate = format!("{base_id}_{counter}");
+    let candidate = format!("{stem}_{counter}");
     if !is_taken(&candidate) {
       return candidate;
     }
@@ -220,7 +228,7 @@ pub fn to_rust_const_name(input: &str) -> String {
 /// 6. If the result starts with a digit, it's prefixed with `T`.
 /// 7. If the result is empty, it becomes `Unnamed`.
 pub fn to_rust_type_name(name: &str) -> String {
-  let name = name.strip_prefix("r#").unwrap_or(name);
+  let name = unraw(name);
 
   let has_leading_minus = name.starts_with('-');
   let name_without_minus = name.strip_prefix('-').unwrap_or(name);
