@@ -1,42 +1,47 @@
 # Enums and Unions
 
-OpenAPI can restrict a value to a list or allow it to match several schemas. The
-generator represents these choices with Rust enums. This chapter covers variant names,
-ordering, serialization, discriminators, and values outside a known list.
+OpenAPI uses enums and unions in two distinct ways: restricting a scalar value to a
+fixed list (`enum`), or letting a value take one of several shapes (`oneOf` and
+`anyOf`). `oas3-gen` models both with Rust enums.
 
-Most examples come from `fixtures/petstore.json` ; smaller standalone schemas are shown
-where useful. Code excerpts omit imports and some definitions. For field defaults and
-validation, see [Schemas and Types](./schema-types.md) .
+We'll start with value enums (duplicate names, variant order, numbers, booleans, and
+mixed JSON types) and then move on to unions: discriminated unions, untagged unions,
+constant unions, non-exhaustive enums, and constructor helpers.
+
+Most examples come from `fixtures/petstore.json`, with smaller standalone schemas where
+they make a comparison clearer. Rust excerpts omit imports and unrelated definitions.
+For struct fields, defaults, and validation, see [Schemas and Types](./schema-types.md).
 
 - [Enum Mode](#enum-mode)
 - [Enum Layout](#enum-layout)
 - [Numeric-Backed Enums](#numeric-backed-enums)
 - [Boolean and Mixed-Type Enums](#boolean-and-mixed-type-enums)
 - [Discriminated Unions](#discriminated-unions)
+- [Untagged Unions](#untagged-unions)
 - [Constant Unions](#constant-unions)
 - [Non-Exhaustive Enums](#non-exhaustive-enums)
 - [Helper Methods](#helper-methods)
 
 ## Enum Mode
 
-Different schema values can become the same Rust variant name. For example, `"ACTIVE"`
-and `"active"` both become `Active` . Use `--enum-mode` to choose whether to merge those
-values, keep them separate, or accept differences in ASCII letter case during
-deserialization.
+OpenAPI string enums can list values that turn into the same `PascalCase` Rust variant
+name. For example, `"ACTIVE"` and `"active"` both become `Active`. Use `--enum-mode` to
+choose whether `oas3-gen` merges colliding spellings, preserves them as distinct
+variants, or accepts any ASCII letter casing when parsing:
 
 ```text
 --enum-mode <MODE>
 ```
 
 | Value | Behavior |
-|-------|----------|
-| `merge` (default) | Merge duplicates; first occurrence is canonical, others become aliases |
-| `preserve` | Keep all variants; append numeric suffix to collisions |
-| `relaxed` | Merge duplicates; enable case-insensitive deserialization |
+|---|---|
+| `merge` (default) | Merge duplicates; the first spelling is canonical and the rest become Serde aliases |
+| `preserve` | Keep every value as its own variant, adding numeric suffixes to collisions |
+| `relaxed` | Merge duplicates and accept any ASCII letter case during parsing and deserialization |
 
 ### Input Schema
 
-Let's use the same schema to compare the three modes:
+Let's compare all three modes against the same schema:
 
 ```json
 {
@@ -47,9 +52,9 @@ Let's use the same schema to compare the three modes:
 
 ### Example: `--enum-mode merge`
 
-The default mode merges values that produce the same Rust identifier. It uses the first
-value as the serialization name and adds the others as Serde aliases for
-deserialization:
+In the default `merge` mode, values that share a Rust variant name collapse into one
+variant. The first spelling becomes the canonical `#[serde(rename)]` used when
+serializing, and the remaining spellings become `alias` entries for deserialization:
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,15 +66,15 @@ pub enum Status {
 }
 ```
 
-All three spellings of `"ACTIVE"` in the schema deserialize to `Status::Active` . The
-lowercase string `"pending"` produces an error because it isn't declared as a value or
-alias. Merging preserves the declared spellings; it doesn't make every spelling
-case-insensitive.
+All three listed spellings of `"ACTIVE"` deserialize to `Status::Active`. However,
+`"pending"` still fails to deserialize because the schema only listed `"PENDING"`.
+Merging honors the exact spellings declared in the specification rather than making
+every variant case-insensitive.
 
 ### Example: `--enum-mode preserve`
 
-Use `preserve` when your application needs to distinguish the declared spellings. Each
-value gets its own variant, and colliding names get numeric suffixes:
+Choose `preserve` if your application needs to tell the different spellings apart.
+Every listed value gets its own variant, with numeric suffixes resolving collisions:
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,17 +90,17 @@ pub enum Status {
 }
 ```
 
-Now `"ACTIVE"` , `"active"` , and `"Active"` deserialize to `Status::Active` ,
-`Status::Active1` , and `Status::Active2` , respectively. Your code can match those
-variants separately.
+Now `"ACTIVE"`, `"active"`, and `"Active"` deserialize to `Status::Active`,
+`Status::Active1`, and `Status::Active2`, letting you match and serialize each spelling
+independently.
 
 ### Example: `--enum-mode relaxed`
 
-Use `relaxed` when you want to accept values regardless of ASCII letter case. The
-generator merges the variants and writes a [`FromStr`][rustdoc-from-str] implementation
-that converts input to ASCII lowercase before matching. The
-[`Deserialize`][rustdoc-serde-deserialize] implementation reads a string and parses it
-with `FromStr`:
+Choose `relaxed` when an API sends values with unpredictable ASCII capitalization. The
+generator merges duplicate variants and emits a [`FromStr`][rustdoc-from-str]
+implementation that lowercases the input before matching. The
+[`Deserialize`][rustdoc-serde-deserialize] implementation then reads a string and
+parses it through `FromStr`:
 
 ```rust
 #[derive(Debug, Clone, Serialize)]
@@ -128,16 +133,16 @@ impl<'de> serde::Deserialize<'de> for Status {
 }
 ```
 
-This version accepts both `"PENDING"` and `"pending"` as `Status::Pending` , as well as
-the different spellings of `"ACTIVE"` . Serialization still uses the declared name shown
-in the `#[serde(rename)]` attribute.
+Now both `"PENDING"` and `"pending"` deserialize into `Status::Pending`, alongside any
+casing of `"ACTIVE"`. Serialization still emits the canonical wire name in
+`#[serde(rename)]`. Because generated servers also parse header and cookie parameters
+through `FromStr`, relaxed matching applies across JSON bodies, headers, and cookies
+alike.
 
-Generated servers also read header and cookie parameters with `FromStr`, so a parameter
-accepts the same spellings wherever the request carries it.
-
-The last `match` arm rejects any value the schema doesn't list. Relaxed mode replaces
-that error with a fallback when a listed value becomes a variant named `Unknown` or
-`Other`. Let's look at a schema that lists `"unknown"`:
+Notice the wildcard `_` arm in `FromStr`: by default, any unlisted string returns an
+error. When an enum already declares a value that becomes a variant named `Unknown` or
+`Other`, `relaxed` mode turns that wildcard arm into a fallback instead. Consider a
+schema that includes `"unknown"`:
 
 ```json
 {
@@ -146,7 +151,7 @@ that error with a fallback when a listed value becomes a variant named `Unknown`
 }
 ```
 
-This time, the last arm of `FromStr` selects `Unknown`:
+Now the wildcard arm returns `Ok(Self::Unknown)`:
 
 ```rust
 impl core::str::FromStr for Status {
@@ -162,71 +167,48 @@ impl core::str::FromStr for Status {
 }
 ```
 
-An unlisted value such as `"paused"` becomes `Status::Unknown`, whether it arrives in a
-JSON body or a header. The variant doesn't keep the original text, so serializing it
-writes `"unknown"`. To keep the text, describe the schema as a
+With this fallback, an unlisted value like `"paused"` parses into `Status::Unknown`
+whether it arrives in a JSON body, header, or cookie. Because `Status::Unknown` doesn't
+store the original text, serializing it writes `"unknown"`; if you want to keep the
+original string for round trips, model the schema as a
 [non-exhaustive enum](#non-exhaustive-enums) instead.
 
-If an enum has both variants, the fallback is the one declared first in the generated
-enum. The `merge` and `preserve` modes don't use a fallback, and neither do enums that
-read JSON numbers or booleans.
+If an enum contains both `Unknown` and `Other`, whichever variant appears first in the
+generated enum becomes the fallback. Neither `merge` nor `preserve` uses this fallback,
+and numeric or boolean enums don't either.
 
 ## Enum Layout
 
-Once you've chosen how to handle enum values, you can choose their order in the
-generated source. The `--enum-layout` flag preserves the specification's order by
-default or sorts variants by their Rust names.
+Use `--enum-layout` to control the order in which variants appear in the generated Rust
+file:
 
 ```text
 --enum-layout <LAYOUT>
 ```
 
 | Value | Behavior |
-|-------|----------|
-| `spec` (default) | Preserve variant order from the OpenAPI document |
+|---|---|
+| `spec` (default) | Keep variants in the order they appear in the OpenAPI document |
 | `sorted` | Sort variants alphabetically by Rust variant name |
 
-`sorted` applies to value enums (string `enum` ), `oneOf` /`anyOf` union variants, and
-discriminated enum variants. HTTP response (status-code) enums are unaffected and
-continue to use status-code order.
+`sorted` applies to value enums, discriminated unions, and `oneOf`/`anyOf` unions
+(subject to the untagged union ordering rules in
+[Variant Ordering](#variant-ordering)). HTTP response enums (`ApiResponse`) ignore this
+flag and always stay in status-code order.
 
-Use `sorted` when you want the declarations to stay in the same order after the
-specification reorders enum values. This can make changes to the generated source easier
-to review.
+Sorting variants is useful when an upstream specification frequently reorders enum
+values: keeping them alphabetical avoids noisy diffs when you regenerate.
 
-Ordering can also affect the default value. For value enums that derive
-[`Default`][rustdoc-default] , the generator marks the variant matching the schema's
-`default` . If no variant matches, it uses the first declared variant. Switching to
-`sorted` can therefore change the fallback default.
-
-Untagged unions, described with `oneOf` or `anyOf` , always place a variant that wraps a
-plain `String` last, after any sorting. Deserialization tries an untagged union's
-variants in order, and a `String` accepts every JSON string. The petstore's
-`ChatModelChoice` lists `{ "type": "string" }` before a `$ref` to the `ChatModel` enum,
-but its generated `ChatModel(ChatModel)` variant comes first, so `"chat-1.0"` decodes as
-`ChatModel(ChatModel::Chat10)` .
-
-Variants that wrap an array come first. The petstore's `ArrayOrSingle` lists a
-`TextBlock` before an array of them, and the generated enum tries the array first:
-
-```rust
-#[serde(untagged)]
-pub enum ArrayOrSingle {
-    Array(Vec<TextBlock>),
-    #[default]
-    TextBlock(TextBlock),
-}
-```
-
-The array's move doesn't change the default: `TextBlock` keeps `#[default]` .
-
-For default selection in unions and fields that refer to them, see
-[Union Defaults](./schema-types.md#union-defaults) .
+Be aware that changing layout can change the fallback `Default` variant. For a value
+enum deriving [`Default`][rustdoc-default], `oas3-gen` marks the variant matching the
+schema's `default` keyword; when the schema has no `default`, it marks the first
+declared variant. Switching to `sorted` moves whichever variant comes first
+alphabetically into that slot.
 
 ### Input Schema
 
-The petstore's `Species` schema lists its values in an order that isn't alphabetical,
-and it has no `default` . Its `x-enum-descriptions` extension documents each value:
+The petstore's `Species` schema lists values in domain order rather than alphabetical
+order, omits `default`, and documents each entry using `x-enum-descriptions`:
 
 ```json
 "Species": {
@@ -246,8 +228,7 @@ and it has no `default` . Its `x-enum-descriptions` extension documents each val
 
 ### Example: `--enum-layout spec`
 
-The default layout keeps `Dog` first, followed by the remaining values in schema order.
-Because `Dog` is the first declared variant, it's also the default:
+With the default `spec` layout, `Dog` stays first and receives `#[default]`:
 
 ```rust
 /// Kinds of pets the store cares for
@@ -271,8 +252,8 @@ pub enum Species {
 
 ### Example: `--enum-layout sorted`
 
-The sorted layout puts `Bird` first. The serialization names and descriptions remain
-attached to the same variants, but the fallback default moves to `Bird` :
+With `sorted`, `Bird` sorts first. Every variant keeps its wire name and doc comment,
+while `#[default]` moves to `Bird`:
 
 ```rust
 /// Kinds of pets the store cares for
@@ -296,17 +277,15 @@ pub enum Species {
 
 ## Numeric-Backed Enums
 
-An enum can represent numbers as well as strings. When a schema combines an `enum` array
-with `type: integer` or `type: number` , the generated type reads and writes JSON
-numbers. The generator does the same when a schema lists only numbers and declares no
-`type` , choosing `i64` for whole numbers and `f64` when any value has a fractional
-part. The generator supplies [`Serialize`][rustdoc-serde-serialize] and
-[`Deserialize`][rustdoc-serde-deserialize] implementations so that a value such as
-`8000` stays a number during serialization. The petstore's `Priority` schema,
-`{ "enum": [1, 2, 3] }` , is an example without a `type` .
+Enums aren't limited to strings. When a schema combines `enum` with `type: integer` or
+`type: number`, or lists only numbers with no `type` at all (as the petstore's
+`Priority`, `{ "enum": [1, 2, 3] }`, does), `oas3-gen` emits custom
+[`Serialize`][rustdoc-serde-serialize] and [`Deserialize`][rustdoc-serde-deserialize]
+implementations so values travel as JSON numbers rather than strings. Without an
+explicit `type`, whole numbers use `i64` and any fractional value switches the enum to
+`f64`.
 
-Consider the petstore's `SampleRate` schema, which lists the sample rates the assistant
-accepts:
+Look at the petstore's `SampleRate` schema:
 
 ```json
 "SampleRate": {
@@ -317,12 +296,10 @@ accepts:
 }
 ```
 
-The generator emits one variant per value, a serializer that turns each variant into its
-number, and a deserializer that maps numbers back to variants. The schema's `default`
-selects `Value24000` for [`Default`][rustdoc-default] . Serialization uses
-[`serde::Serializer`][rustdoc-serde-serializer] , and deserialization uses
-[`serde::Deserializer`][rustdoc-serde-deserializer] with
-[`serde::de::Error`][rustdoc-serde-de-error] for invalid values:
+Each allowed number becomes a unit variant, `"default": 24000` marks `Value24000` with
+`#[default]`, and custom [`serde::Serializer`][rustdoc-serde-serializer] and
+[`serde::Deserializer`][rustdoc-serde-deserializer] implementations handle the JSON
+numbers (reporting rejected inputs through [`serde::de::Error`][rustdoc-serde-de-error]):
 
 ```rust
 /// Audio sample rate in Hz (integer-backed enum)
@@ -365,20 +342,16 @@ impl<'de> serde::Deserialize<'de> for SampleRate {
 }
 ```
 
-`SampleRate::Value8000` now serializes to `8000` , and `8000` deserializes back to
-`SampleRate::Value8000` . A number outside the listed values produces an error that
-names the accepted values.
-
-The schema's type and format determine which Rust number type the generated
-implementation uses. Signed integers use [`i64`][rustdoc-i64] , unsigned integers use
-[`u64`][rustdoc-u64] , and floating-point values use [`f64`][rustdoc-f64] . In each
-case, the serialized value is a JSON number.
+`SampleRate::Value8000` serializes as the JSON number `8000` and deserializes back to
+`SampleRate::Value8000`; any number outside the list fails with an error naming the
+valid values. Signed integer schemas use [`i64`][rustdoc-i64], unsigned integer formats
+use [`u64`][rustdoc-u64], and `number` schemas use [`f64`][rustdoc-f64].
 
 ### Floating-Point Values
 
-For a `number` enum, the generated deserializer reads an [`f64`][rustdoc-f64] and
-compares its bit pattern with each allowed value. Here's an excerpt for the petstore's
-`PlaybackRate` , which accepts `0.5` , `1.0` , `1.5` , and `2.0` :
+For floating-point enums, the generated deserializer reads an [`f64`][rustdoc-f64] and
+matches its exact bit pattern via `to_bits()`. Here is an excerpt for the petstore's
+`PlaybackRate` (`0.5`, `1.0`, `1.5`, and `2.0`):
 
 ```rust
 impl<'de> serde::Deserialize<'de> for PlaybackRate {
@@ -396,19 +369,18 @@ impl<'de> serde::Deserialize<'de> for PlaybackRate {
 }
 ```
 
-The Rust variants don't store floating-point values: each variant identifies one allowed
-number. These enums can therefore derive [`Eq`][rustdoc-eq] and [`Hash`][rustdoc-hash] ,
-and you can use them as map keys or set members.
+Because the Rust enum itself contains unit variants rather than `f64` fields, floating-point
+enums still derive [`Eq`][rustdoc-eq] and [`Hash`][rustdoc-hash] and can be used as
+map keys or set members.
 
 ## Boolean and Mixed-Type Enums
 
-An `enum` array can also list booleans, or mix strings, numbers, and booleans. Each
-listed value keeps its JSON type on the wire, so a `true` in the schema is written and
-read as the JSON boolean `true` , never as the string `"true"` .
+An `enum` array can also hold booleans or mix strings, numbers, and booleans in the
+same list. Each variant keeps its original JSON type on the wire, so a boolean `true`
+never turns into `"true"`.
 
-The petstore's `Toggle` schema, `{ "type": "boolean", "enum": [true, false] }` ,
-produces `True` and `False` variants with a serializer that writes a JSON boolean and a
-deserializer that reads one:
+The petstore's `Toggle` schema (`{ "type": "boolean", "enum": [true, false] }`)
+generates `True` and `False` variants backed by JSON booleans:
 
 ```rust
 impl<'de> serde::Deserialize<'de> for Toggle {
@@ -422,11 +394,10 @@ impl<'de> serde::Deserialize<'de> for Toggle {
 }
 ```
 
-When the listed values mix JSON types, as in the petstore's `ResponseQuality` schema,
-`"enum": ["auto", 1, 0.5, true, 1e-6, 1e21, 18446744073709552000]` , each variant writes
-its own type, and the deserializer reads a
-[`serde_json::Value`][rustdoc-serde-json-value] and matches it against every listed
-value:
+When values span multiple JSON types, as in `ResponseQuality`
+(`"enum": ["auto", 1, 0.5, true, 1e-6, 1e21, 18446744073709552000]`), each variant
+serializes with its own JSON type, and deserialization reads a
+[`serde_json::Value`][rustdoc-serde-json-value] to match against every listed entry:
 
 ```rust
 impl serde::Serialize for ResponseQuality {
@@ -439,31 +410,35 @@ impl serde::Serialize for ResponseQuality {
             Self::Value1 => serializer.serialize_i64(1i64),
             Self::Value0_5 => serializer.serialize_f64(0.5f64),
             Self::True => serializer.serialize_bool(true),
+            /* ... */
         }
     }
 }
 ```
 
-`ResponseQuality::Value1` reads the JSON number `1` . Query parameters and path segments
-contain text. Numeric and boolean variants therefore also accept strings that parse to
-their values: `1` selects `Value1` , `0.5` selects `Value0_5` , and `1e-6` selects the
-variant for `0.000001` . Boolean text matches exactly, or case-insensitively under
-[`--enum-mode relaxed`](#example---enum-mode-relaxed) , where `TRUE` selects `True` .
-Listed strings are tried first, so in `["1", 1]` the string `"1"` selects the string
-variant while the number `1` still selects the number variant. This applies to JSON too:
-when the enum doesn't list the string `"1"` , the JSON string `"1"` decodes to the
-number variant.
+Because query parameters and path segments always arrive as text, numeric and boolean
+variants also accept strings that parse to their values: `"1"` matches `Value1`,
+`"0.5"` matches `Value0_5`, and `"1e-6"` matches the variant for `0.000001`. Boolean
+text matches exact lowercase by default, or any ASCII casing under
+[`--enum-mode relaxed`](#example---enum-mode-relaxed) (so `"TRUE"` matches `True`).
 
-A declared `type` takes precedence over the listed values. With `"type": "string"` ,
-every value is read and written as a string.
+Listed string variants are always checked before parsing text as a number or boolean.
+In `["1", 1]`, the string `"1"` selects the string variant while the JSON number `1`
+selects the numeric variant. When `"1"` isn't listed as a string variant, even a JSON
+string `"1"` decodes into the numeric variant.
+
+Finally, an explicit `type` on the schema takes precedence over the listed literals: if
+a schema sets `"type": "string"`, every entry is treated as a string.
 
 ## Discriminated Unions
 
-A `oneOf` lists alternative schemas for one value. When it declares a `discriminator` ,
-one property of each object names its branch, and the generator produces an enum that
-reads that property to choose a variant. The petstore's `ContentBlock` schema uses its
-`type` property this way, mapping `text` to `TextBlock` , `image` to `ImageBlock` , and
-so on. Here's an excerpt of the generated enum:
+Now let's turn to unions (`oneOf` and `anyOf`), where a value can match one of several
+schemas. When a `oneOf` declares an OpenAPI `discriminator`, one tag property inside
+each object tells the deserializer which branch to pick.
+
+In the petstore, `ContentBlock` discriminates on its `type` property (`"text"` maps to
+`TextBlock`, `"image"` to `ImageBlock`, and so on). Here is an excerpt of the generated
+enum:
 
 ```rust
 /// A union of content block types with discriminator
@@ -496,18 +471,17 @@ impl<'de> serde::Deserialize<'de> for ContentBlock {
 }
 ```
 
-The deserializer reads the whole object, looks up `type` , and decodes the object as the
-matching branch. An object without `type` produces a missing-field error, and an
-unlisted value produces an error that names it. To serialize, the enum writes the
-wrapped struct, whose constant `type` field supplies the tag, as
-[Constant Properties](./schema-types.md#constant-properties) describes.
+During deserialization, the enum reads the JSON object, inspects `"type"`, and decodes
+directly into the matching variant's struct. Missing `"type"` returns a missing-field
+error, and an unknown tag returns an error naming the unexpected value. Serialization
+delegates to the inner struct, whose `const` `type` field supplies the tag (see
+[Constant Properties](./schema-types.md#constant-properties)).
 
 ### Inferred Discriminators
 
-Some documents leave out the `discriminator` even though each branch fixes a property to
-its own constant. The petstore's `UsageCounterA` and `UsageCounterB` schemas differ only
-in their `type` constants. Here's `UsageCounterA` , trimmed of its `title` and `default`
-keywords:
+Many OpenAPI specifications omit the `discriminator` keyword even when every branch
+already fixes a shared property to a distinct string `const`. Look at the petstore's
+`UsageCounterA` (trimmed of `title` and `default`):
 
 ```json
 "UsageCounterA": {
@@ -520,20 +494,20 @@ keywords:
 }
 ```
 
-`UsageCounterB` is the same apart from `"const": "counter_b"` . The items of
-`UsageCounters` are an `anyOf` of these two schemas with no `discriminator` .
+`UsageCounterB` has the same shape with `"const": "counter_b"`, and `UsageCounters`
+combines them in an `anyOf` without a `discriminator`.
 
-The generator infers a discriminator when a `oneOf` or `anyOf` meets all of these
-conditions:
+`oas3-gen` automatically infers a discriminator for a `oneOf` or `anyOf` whenever all
+four of these conditions hold:
 
-- It declares no `discriminator`.
-- It has at least two branches other than `null`, and each is a `$ref` to an
-  object schema.
-- Every such branch requires the same property and sets it to a string
-  `const`.
-- No two branches use the same constant.
+- No explicit `discriminator` is declared.
+- There are at least two non-`null` branches, and every non-`null` branch is a `$ref`
+  to an object schema.
+- Every such branch requires the same property and fixes it to a string `const`.
+- Every branch uses a distinct constant value.
 
-The generated enum uses that property to select a variant:
+When those conditions hold, the generator emits tag-based deserialization as if the
+specification had written a `discriminator`:
 
 ```rust
 #[derive(Debug, Clone, PartialEq)]
@@ -565,13 +539,70 @@ impl<'de> serde::Deserialize<'de> for UsageCounterUsageCounterKind {
 }
 ```
 
-The object `{"type": "counter_b", "output_tokens": 3}` decodes as
-`UsageCounterUsageCounterKind::B` . If any condition isn't met, such as when a branch is
-inline, the union stays untagged.
+With this in place, `{"type": "counter_b", "output_tokens": 3}` routes straight to
+`UsageCounterUsageCounterKind::B` instead of trying each branch in turn. If any
+condition isn't satisfied, such as when a branch is written inline instead of via
+`$ref`, the union stays untagged.
+
+## Untagged Unions
+
+When a `oneOf` or `anyOf` has neither an explicit nor an inferred discriminator,
+`oas3-gen` generates a `#[serde(untagged)]` enum. Serde deserializes untagged enums by
+trying each variant from top to bottom until one succeeds.
+
+### Variant Ordering
+
+Because Serde tries untagged variants in declaration order, a greedy variant placed too
+early would swallow inputs meant for more specific variants. To prevent that,
+`oas3-gen` applies two ordering adjustments after `--enum-layout` sorting:
+
+- Variants wrapping an array move to the front. In the petstore, `ArrayOrSingle` lists
+  a `TextBlock` before an array of `TextBlock`s, so the generated enum puts `Array`
+  first while keeping `#[default]` on `TextBlock`:
+
+```rust
+#[serde(untagged)]
+pub enum ArrayOrSingle {
+    Array(Vec<TextBlock>),
+    #[default]
+    TextBlock(TextBlock),
+}
+```
+
+- Variants wrapping a plain `String` move to the end, because a plain `String` accepts
+  every JSON string. The petstore's `ChatModelChoice` lists `{ "type": "string" }`
+  before `{ "$ref": "#/components/schemas/ChatModel" }`, yet the generated enum puts
+  `ChatModel(ChatModel)` first so `"chat-1.0"` decodes as
+  `ChatModel(ChatModel::Chat10)` rather than falling into `String`.
+
+### Union Defaults
+
+How does `Default` work on an untagged union?
+
+When the schema sets a `default` that matches one of the union's variants, `oas3-gen`
+emits an `impl Default` that constructs that exact variant (checking variants in the
+same order Serde deserializes them). For example, `ContentRequest.image_size` declares
+`"default": "auto_2K"`, which resolves to
+`ContentRequestImageSize::Preset(ImageSizePreset::Auto2k)`. A string default can
+likewise produce `Self::String("cheesecake".to_string())`.
+
+When there is no usable schema default, `oas3-gen` chooses a fallback variant for
+`Default` by picking the first variant whose `Default` implementation won't recurse
+back into the union itself: constants, unit variants, arrays, nullable types, or
+non-recursive payloads. That choice follows specification order (or alphabetical order
+under `--enum-layout sorted`); moving array or `String` variants for deserialization
+does not change which variant gets `#[default]`.
+
+A *nullable* union (one that includes a `null` branch) without a usable schema default
+doesn't implement `Default` on its own, and struct properties referencing it become
+[`Option<T>`][rustdoc-option] even if the property is listed in `required`. If another
+generated struct later needs that union to implement `Default`, the generator can still
+derive it using the recorded non-recursive fallback variant.
 
 ### Nullable Arrays of Unions
 
-`UsageCounters` itself pairs an inline array with `null` :
+Schemas often wrap an inline array in a nullable `anyOf` or `oneOf`, as `UsageCounters`
+does in the petstore:
 
 ```json
 "UsageCounters": {
@@ -591,9 +622,10 @@ inline, the union stays untagged.
 }
 ```
 
-The generator keeps the array shape. `UsageCounters` becomes an alias for a
-[`Vec`][rustdoc-vec] of the item union, and a field that uses it carries the nullability
-as an [`Option`][rustdoc-option] , as the `iterations` field of `ToolResultBlock` shows:
+Rather than creating a wrapper enum around the array, `oas3-gen` keeps the shape clean:
+`UsageCounters` becomes a type alias for a [`Vec`][rustdoc-vec] of the item union, and
+any field referencing it carries the nullability as an `Option` (as seen on
+`ToolResultBlock.iterations`):
 
 ```rust
 pub type UsageCounters = Vec<UsageCounterUsageCounterKind>;
@@ -605,15 +637,18 @@ pub struct ToolResultBlock {
 }
 ```
 
-Any `anyOf` or `oneOf` that pairs a single inline array with `null` converts this way,
-whatever the array's items are.
+Any `anyOf` or `oneOf` that pairs a single inline array with `null` unwraps this way,
+regardless of what type the array holds.
 
 ## Constant Unions
 
-A `oneOf` or `anyOf` whose every branch is a `const` describes the same set of values as
-an `enum` array, so the generator produces the same value enum. Each `const` becomes a
-unit variant documented with its branch's `description` , and the schema's `default`
-marks the matching variant. The petstore's `ResponseKind` schema is one of these:
+Sometimes an OpenAPI author writes a `oneOf` or `anyOf` where every branch is a `const`
+so each allowed value can carry its own `description`. Because that describes the same
+fixed set of values as an `enum` array, `oas3-gen` generates a regular value enum,
+preserving each branch's description as a doc comment and marking any schema `default`
+variant.
+
+Here is the petstore's `ResponseKind`:
 
 ```json
 "ResponseKind": {
@@ -638,15 +673,15 @@ pub enum ResponseKind {
 }
 ```
 
-Constants of other JSON types keep their types, as described in
-[Boolean and Mixed-Type Enums](#boolean-and-mixed-type-enums) , and `null` branches make
-the property optional instead of adding a variant.
+Numeric and boolean constants keep their JSON types as in
+[Boolean and Mixed-Type Enums](#boolean-and-mixed-type-enums), and a `null` branch
+makes the referencing property optional instead of adding a variant.
 
-A union can also mix `const` branches with branches that carry a payload, such as an
-object or a string. Its `const` variants stay tagged so that each matches its wire
-value, and they come first. Only the payload variants are marked `#[serde(untagged)]` .
-The petstore's `UsageChoice` lists a string, a `$ref` to the `Usage` object, and the
-constant `"auto"` , which is also its default:
+A union can also combine `const` branches with payload branches like objects or
+freeform strings. In that case, the `const` variants stay tagged and come first so
+they match their exact wire values, while only the payload variants carry
+`#[serde(untagged)]`. In the petstore, `UsageChoice` combines `"auto"`, a `Usage`
+object, and a freeform string:
 
 ```rust
 pub enum UsageChoice {
@@ -660,18 +695,18 @@ pub enum UsageChoice {
 }
 ```
 
-Here `"auto"` deserializes to `UsageChoice::Auto` and serializes back to `"auto"` . An
-object becomes `UsageChoice::Usage` , and any other string becomes `UsageChoice::String`
-. A schema `default` that names a constant, like `"auto"` , selects its variant.
+`"auto"` round-trips as `UsageChoice::Auto`, a JSON object becomes `UsageChoice::Usage`,
+and any other string becomes `UsageChoice::String`.
 
 ## Non-Exhaustive Enums
 
-An API can accept strings beyond a list of known values. An `anyOf` combining a string
-enum with a freeform string describes this pattern. The generator creates one enum
-containing the known variants and a variant for other strings.
+APIs often want to document known string values while still accepting new values the
+server may introduce later. In OpenAPI, this is written as an `anyOf` pairing a string
+enum with `{ "type": "string" }`. `oas3-gen` recognizes this pattern and emits a single
+enum with named variants for the known values plus a catch-all `Other(String)` variant.
 
-Consider the petstore's schema for a model name. It pairs a freeform string with the
-`ChatModel` enum, which lists `chat-1.0` and `chat-1.1` :
+In the petstore, `ChatModelId` pairs a freeform string with the `ChatModel` enum
+(`chat-1.0` and `chat-1.1`):
 
 ```json
 "ChatModelId": {
@@ -680,8 +715,7 @@ Consider the petstore's schema for a model name. It pairs a freeform string with
 }
 ```
 
-The generator emits one variant per listed value, followed by an `Other` variant that
-holds any other string. It marks the enum `#[non_exhaustive]` :
+The generated enum carries `#[non_exhaustive]` and includes every listed value directly:
 
 ```rust
 /// A listed chat model or any other model name
@@ -698,22 +732,21 @@ pub enum ChatModelId {
 }
 ```
 
-The generator copies the referenced values into the open enum. `ChatModel` itself stays
-exhaustive, so a field typed `ChatModel` still rejects other values.
+Notice that `ChatModel` itself remains exhaustive; copying the variants into
+`ChatModelId` means fields typed `ChatModel` still reject unknown values while fields
+typed `ChatModelId` accept them.
 
-Deserialization checks the listed values first, so `"chat-1.0"` becomes
-`ChatModelId::Chat10` . A value outside the list, such as `"chat-2.0"` , becomes
-`ChatModelId::Other("chat-2.0".to_string())` instead of producing an error. Because
-`Other` is `#[serde(untagged)]` , it serializes as the bare string, so an unlisted value
-you received is sent back unchanged. The [`Display`][rustdoc-display] implementation
-writes the same string. You construct a listed value through its variant, such as
-`ChatModelId::Chat11` , and the enum still derives [`Eq`][rustdoc-eq] and
-[`Hash`][rustdoc-hash] .
+During deserialization, Serde checks the named variants first, so `"chat-1.0"` becomes
+`ChatModelId::Chat10`. Any unrecognized string, such as `"chat-2.0"`, lands in
+`ChatModelId::Other("chat-2.0".to_string())` instead of failing. Because `Other` is
+`#[serde(untagged)]`, serializing it writes the raw string back unchanged, and
+[`Display`][rustdoc-display] formats the same string. The enum still derives
+[`Eq`][rustdoc-eq] and [`Hash`][rustdoc-hash].
 
-`ChatModelId::Other("chat-1.0".to_string())` serializes like `ChatModelId::Chat10` but
-doesn't compare equal to it, so reserve `Other` for values outside the list. When a
-model name comes from your own code, such as a configuration file, convert it with the
-generated `From<String>` implementation instead of building `Other` yourself:
+Watch out for one subtlety: `ChatModelId::Other("chat-1.0".to_string())` serializes the
+same as `ChatModelId::Chat10`, yet `==` treats them as unequal. When converting a
+dynamic string from user input or configuration, use the generated `From<String>`
+implementation rather than constructing `Other(...)` directly:
 
 ```rust
 impl From<String> for ChatModelId {
@@ -727,47 +760,43 @@ impl From<String> for ChatModelId {
 }
 ```
 
-`ChatModelId::from(name)` selects the named variant for each known value and `Other` for
-values outside the list. For example, `"chat-1.0"` becomes `ChatModelId::Chat10` , so
-comparing the result with that variant succeeds.
+`ChatModelId::from(name)` maps known strings to their named variants and everything
+else to `Other`, so equality checks behave consistently.
 
-The
-[`#[non_exhaustive]`][reference-non-exhaustive] attribute matters when the generated types live in their own crate, as with [workspace crate output](./generation-options.md#workspace-crate-output)
-. A `match` in another crate must then include a wildcard arm. When a later version of
-the specification lists another value, regenerating adds a variant without breaking that
-`match` . Inside the crate that defines the enum, the attribute has no effect.
+The [`#[non_exhaustive]`][reference-non-exhaustive] attribute pays off when your
+generated types live in their own crate (such as with
+[workspace crate output](./generation-options.md#workspace-crate-output)). Callers in
+other crates must include a wildcard arm when matching `ChatModelId`, so adding new
+known values to the OpenAPI document later won't break downstream `match` expressions.
+Inside the same crate, `#[non_exhaustive]` has no effect.
 
-The generator applies these rules to open string enums:
+A few additional rules govern open string enums:
 
-- The listed values can also be written inline, as in
-  `{ "type": "string", "enum": ["chat-1.0", "chat-1.1"] }`.
-- If a listed value such as `"other"` already produces an `Other` variant, the
-  catch-all becomes `Other2(String)` so the two stay distinct. The `tier`
-  property of `ChatPreference` lists `standard`, `priority`, and `other`, so
-  its `ChatPreferenceTier` enum ends with `Other` and `Other2(String)`.
-- A schema `default` outside the list becomes the enum's
-  [`Default`][rustdoc-default]. The same `tier` property declares
-  `"default": "flex"`, so `ChatPreferenceTier::default()` returns
-  `ChatPreferenceTier::Other2("flex".to_string())`.
-- With [`--enum-mode relaxed`](#example---enum-mode-relaxed), listed values and
-  their aliases match regardless of ASCII letter case, in deserialization and in
-  `From<String>`. Anything else lands in `Other` with its original spelling.
-- Where the generator writes a [`FromStr`][rustdoc-from-str] implementation, as
-  it does for server output and response headers, parsing delegates to
-  `From<String>`, so a value outside the list returns `Other` instead of an
-  error.
-- The listed values must all be strings. When the list includes numbers or
-  booleans, the schema becomes an untagged union instead.
-- The generator handles only `anyOf` this way. A `oneOf` that mixes a freeform
-  string with listed values remains an untagged union, which tries its `String`
-  variant last, as described in [Enum Layout](#enum-layout).
+- Inline string enums (`{ "type": "string", "enum": ["chat-1.0", "chat-1.1"] }`) work
+  the same as `$ref` enums.
+- If a listed value already produces a variant named `Other` (for example, `"other"` in
+  `ChatPreference.tier`), the catch-all variant becomes `Other2(String)` so both stay
+  distinct.
+- A schema `default` outside the known list still sets [`Default`][rustdoc-default]:
+  `ChatPreference.tier` declares `"default": "flex"`, so `ChatPreferenceTier::default()`
+  returns `ChatPreferenceTier::Other2("flex".to_string())`.
+- Under [`--enum-mode relaxed`](#example---enum-mode-relaxed), known values and aliases
+  match case-insensitively in both deserialization and `From<String>`, while unlisted
+  strings land in `Other` preserving their original casing.
+- Whenever the generator emits [`FromStr`][rustdoc-from-str] (for server parameters and
+  response headers), `from_str` delegates to `From<String>`, so unrecognized values
+  become `Other` rather than returning a parse error.
+- Open enums apply only to all-string lists inside `anyOf`. Mixing numbers or booleans,
+  or using `oneOf` instead of `anyOf`, produces a regular
+  [untagged union](#untagged-unions) whose `String` variant is tried last.
 
 ## Helper Methods
 
-By default, the generator adds constructor helpers for supported enum variants. For a
-variant that wraps a struct with a [`Default`][rustdoc-default] implementation, a helper
-can accept the required values and fill in the remaining fields. Pass `--no-helpers` if
-you'd prefer to construct the variants yourself.
+By default, `oas3-gen` generates constructor helpers for eligible union variants:
+variants wrapping a struct that implements [`Default`][rustdoc-default] with zero or
+one required field, and variants wrapping a value enum (giving each enum value a
+zero-argument helper such as `ChatModelChoice::chat10()`). If you'd rather construct
+the inner values and enum variants yourself, pass `--no-helpers`:
 
 ```text
 --no-helpers
@@ -775,8 +804,10 @@ you'd prefer to construct the variants yourself.
 
 ### Default (Helpers Enabled)
 
-For the petstore's `ContentBlock` enum, the helpers construct the nested structs and
-wrap them in the matching variants:
+On the petstore's `ContentBlock`, `TextBlock`, `ImageBlock`, and `CodeBlock` each have
+one required field, so `ContentBlock` gets `text()`, `image()`, and `code()` helpers
+that fill in the remaining fields (including the constant `type` tag) with
+`..Default::default()`:
 
 ```rust
 /// A union of content block types with discriminator
@@ -790,18 +821,21 @@ pub enum ContentBlock {
 }
 
 impl ContentBlock {
+    #[must_use]
     pub fn text(text: String) -> Self {
         Self::Text(TextBlock {
             text,
             ..Default::default()
         })
     }
+    #[must_use]
     pub fn image(source: Box<ImageSource>) -> Self {
         Self::Image(ImageBlock {
             source,
             ..Default::default()
         })
     }
+    #[must_use]
     pub fn code(code: String) -> Self {
         Self::Code(CodeBlock {
             code,
@@ -811,11 +845,8 @@ impl ContentBlock {
 }
 ```
 
-Each helper takes the one field its struct requires, and `..Default::default()` fills in
-the rest, including the constant `type` field. `ToolUseBlock` and `ToolResultBlock` each
-require more than one field, so their variants get no helper.
-
-The `text()` helper lets us supply the text directly:
+`ToolUseBlock` and `ToolResultBlock` require more than one field, so those variants
+don't receive helper methods. Constructing a text block becomes:
 
 ```rust
 let block = ContentBlock::text("Hello, world!".to_string());
@@ -823,7 +854,8 @@ let block = ContentBlock::text("Hello, world!".to_string());
 
 ### With `--no-helpers`
 
-The enum still has the same variants, but the constructor helpers are omitted:
+Passing `--no-helpers` omits the `impl ContentBlock` block and keeps only the enum
+definition:
 
 ```rust
 /// A union of content block types with discriminator
@@ -837,7 +869,7 @@ pub enum ContentBlock {
 }
 ```
 
-We now construct the `TextBlock` and pass it to the `Text` variant ourselves:
+You then construct the struct and wrap it in the variant directly:
 
 ```rust
 let block = ContentBlock::Text(TextBlock {
@@ -855,11 +887,11 @@ let block = ContentBlock::Text(TextBlock {
 [rustdoc-hash]: https://doc.rust-lang.org/std/hash/trait.Hash.html
 [rustdoc-i64]: https://doc.rust-lang.org/std/primitive.i64.html
 [rustdoc-option]: https://doc.rust-lang.org/std/option/enum.Option.html
-[rustdoc-serde-de-error]: https://docs.rs/serde/1.0.229/serde/de/trait.Error.html
-[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.229/serde/trait.Deserialize.html
-[rustdoc-serde-deserializer]: https://docs.rs/serde/1.0.229/serde/trait.Deserializer.html
-[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.151/serde_json/enum.Value.html
-[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.229/serde/trait.Serialize.html
-[rustdoc-serde-serializer]: https://docs.rs/serde/1.0.229/serde/trait.Serializer.html
+[rustdoc-serde-de-error]: https://docs.rs/serde/1.0.230/serde/de/trait.Error.html
+[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.230/serde/trait.Deserialize.html
+[rustdoc-serde-deserializer]: https://docs.rs/serde/1.0.230/serde/trait.Deserializer.html
+[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.157/serde_json/enum.Value.html
+[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.230/serde/trait.Serialize.html
+[rustdoc-serde-serializer]: https://docs.rs/serde/1.0.230/serde/trait.Serializer.html
 [rustdoc-u64]: https://doc.rust-lang.org/std/primitive.u64.html
 [rustdoc-vec]: https://doc.rust-lang.org/std/vec/struct.Vec.html

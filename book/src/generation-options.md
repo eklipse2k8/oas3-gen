@@ -1,281 +1,284 @@
 # Generation Options
 
-Generation options choose the output layout, select operations, and control the
-generated API's names and visibility. Each section here explains what an option does
-and links to the walkthrough that shows it in use. The [Flag Summary](#flag-summary)
-lists every option with its default.
+This chapter covers the command-line options that control how `oas3-gen` lays out
+generated files, which operations and schemas it includes, how it names generated
+items, and which optional features it enables. Each section explains when you'd use an
+option and links to the walkthrough where you can see it in action. For a quick lookup
+of every flag and its default, jump to the [Flag Summary](#flag-summary).
 
-Commands run from a checkout of this repository. If you installed the tool, replace
-`cargo run --` with `oas3-gen`. Use the path to your own document in place of
-`spec.json` or `petstore.json`. Unless stated otherwise, examples refer to
-`fixtures/petstore.json`; Rust excerpts may omit imports, attributes, and unrelated
-definitions.
+The commands below run from a checkout of this repository. If you installed `oas3-gen`,
+replace `cargo run --` with `oas3-gen` and pass your own document in place of
+`spec.json` or `petstore.json`. Unless noted otherwise, examples come from
+`fixtures/petstore.json`, and Rust excerpts omit imports and unrelated definitions.
 
 - [Generation Modes](#generation-modes)
 - [Workspace Crate Output](#workspace-crate-output)
+- [Visibility](#visibility)
 - [Operation Filtering](#operation-filtering)
 - [Schema Filtering](#schema-filtering)
 - [API Name Override](#api-name-override)
 - [Function Name Overrides](#function-name-overrides)
-- [Visibility](#visibility)
 - [Header Emission](#header-emission)
 - [Builder Generation](#builder-generation)
 - [Raw Response Bodies](#raw-response-bodies)
 - [Documentation Formatting](#documentation-formatting)
-- [Known Limitations](#known-limitations)
 - [Flag Summary](#flag-summary)
+- [Known Limitations](#known-limitations)
 
 ## Generation Modes
 
-The positional `mode` argument selects the kind of output. Choose `types` when you need
-data types, `client` or `client-mod` when you want to call an API, and `server-mod` when
-you want to implement one:
+The positional `mode` argument chooses what kind of code `oas3-gen` produces. Pick
+`types` when you only want data models, `client` or `client-mod` when you're calling an
+API, and `server-mod` when you're implementing one:
 
 ```text
 cargo run -- generate <MODE> -i spec.json -o <OUTPUT>
 ```
 
-| Mode | Output | Learn More |
-|------|--------|------------|
+| Mode | Output | Walkthrough / Reference |
+|---|---|---|
 | `types` (default) | Type definitions in one file | [Schemas and Types](./schema-types.md) |
 | `client` | Types and a `reqwest` client in one file | [Choosing the Output Layout](./client-generation.md#choosing-the-output-layout) |
 | `client-mod` | `types.rs`, `client.rs`, and `mod.rs` in a directory | [Client Generation](./client-generation.md) |
 | `server-mod` | `types.rs`, `server.rs`, and `mod.rs` in a directory | [Server Generation](./server-generation.md) |
 
-In every mode, a type's derives follow how the API uses it. The petstore's `Pet` appears
-only in responses, so it derives [`Deserialize`][rustdoc-serde-deserialize] but not
-[`Serialize`][rustdoc-serde-serialize]. `NewPet`, which the API only accepts, derives
-`Serialize` and [`Validate`][rustdoc-validate] instead. Server output reverses those
-directions.
+In every mode, each type's Serde and validation derives follow how the API actually
+uses that type. For a client, the petstore's `Pet` only appears in responses, so it
+derives [`Deserialize`][rustdoc-serde-deserialize] without
+[`Serialize`][rustdoc-serde-serialize]; `NewPet` only appears in requests, so it
+derives `Serialize` and [`Validate`][rustdoc-validate] instead. Server output reverses
+those directions because the server deserializes incoming requests and serializes
+outgoing responses.
 
 ## Workspace Crate Output
 
-Use `--workspace` when you want the output to be its own crate, with a `Cargo.toml` and
-a `src/` directory. You can build that crate standalone or add it to a Cargo workspace.
-The flag is available with `client-mod` and `server-mod`; using it with `types` or
-`client` produces a generation error.
+Add `--workspace` when you want the generated code to be its own Cargo library crate,
+complete with a `Cargo.toml` and `src/lib.rs`, rather than a module inside an existing
+crate. You can compile that crate standalone or add it to a Cargo workspace.
 
 ```text
 -w, --workspace
 ```
 
-The crate's `src/lib.rs` takes the place of `mod.rs` as the library root, and the type
-and client or server files contain the same code as module output. To see a generated
-crate and add it to a workspace, follow
+`--workspace` works with `client-mod` and `server-mod`. Passing it with `types` or
+`client` produces a generation error because single-file output has no directory layout
+for a crate.
+
+Inside the generated crate, `src/lib.rs` replaces `mod.rs` as the library root while
+`types.rs` and `client.rs` (or `server.rs`) contain the same code as module output. See
 [Generating a Separate Crate](./client-generation.md#generating-a-separate-crate) for a
-client or
+client walkthrough or
 [the server version](./server-generation.md#generating-a-separate-crate) for a server.
 
 ### Crate Name
 
-The package takes its name from the final component of the output directory, so
-`-o petstore-api` produces `name = "petstore-api"` and a `petstore_api` library target.
-Names are transliterated to ASCII and converted to kebab-case: `-o "output/Pet Store"`
-yields `pet-store`, `-o café-api` yields `cafe-api`, and `-o petstore_v2` yields
-`petstore-v2`. The library target of `petstore-v2` is still `petstore_v2`, because
-Cargo maps dashes to underscores.
+`oas3-gen` derives the Cargo package name from the final directory component of `-o`,
+transliterating it to ASCII and converting it to kebab-case:
 
-Generation fails when no valid name can be derived, for example when the directory name
-is empty after sanitization or starts with a digit.
+- `-o petstore-api` becomes `name = "petstore-api"` (library target `petstore_api`).
+- `-o "output/Pet Store"` becomes `pet-store`.
+- `-o café-api` becomes `cafe-api`.
+- `-o petstore_v2` becomes `petstore-v2` (Cargo maps dashes to underscores for the
+  library target, so you still import `petstore_v2`).
+
+Generation fails if the final directory component can't form a valid Cargo package
+name, for example when it becomes empty after sanitization or starts with a digit.
 
 ### Generated Manifest
 
-The manifest declares a `[package]` and the dependencies its generated code uses. Its
-description comes from the document's `info.title`. The generator rewrites `Cargo.toml`
-on every run and adds a banner identifying it as generated output, so changes you make
-to it don't survive regeneration.
+The generated `Cargo.toml` contains a `[package]` table (whose `description` comes from
+the document's `info.title`) and a `[dependencies]` table covering every crate the
+generated source references. `oas3-gen` rewrites `Cargo.toml` on every run with a
+generated-file header banner, so keep any handwritten code and extra dependencies in a
+separate crate that depends on this one.
 
-The package version starts at `0.0.0`. Pass `--module-version` to set a version for the
-generated crate:
+By default, the crate's version is `0.0.0`. Pass `--module-version` to set a different
+version:
 
 ```bash
 cargo run -- generate client-mod -i petstore.json -o petstore-api --workspace --module-version 1.0.0
 ```
 
-The `--module-version` flag requires `--workspace`, because that's the mode that
-creates the manifest.
+`--module-version` requires `--workspace` because only workspace mode writes a
+`Cargo.toml`.
 
 ### Dependencies
 
-Each generator release contains the dependency version requirements it writes to the
-manifest. It doesn't read them from your project's environment. The requirement for
-`oas3-gen-support` uses the generator's version. Cargo resolves these requirements when
-you build the generated crate. If you include module output in an existing crate
-instead, add the same dependencies to that crate's manifest.
+Each release of `oas3-gen` embeds the dependency versions it writes to generated
+manifests (using the generator's own version for `oas3-gen-support`); it doesn't inspect
+your local workspace to choose them. When you include module output inside an existing
+crate instead of using `--workspace`, add the same dependencies to that crate's
+`Cargo.toml`.
 
-The manifest declares crates referenced by the generated source. For example, emitting
-date, time, or duration types adds a `jiff` entry with the `serde` feature. The table
-lists when each dependency appears.
+Only crates actually referenced by the generated source appear in the manifest. For
+instance, `jiff` is added only when your schemas use `date`, `date-time`, `time`, or
+`duration` formats. The table below explains what triggers each dependency:
 
-| Crate | Declared when the generated code |
-|-------|----------------------------------|
-| `anyhow` | returns [`anyhow::Result`][rustdoc-anyhow-result] from client or server methods |
-| `axum` | defines a `server-mod` router and extractors, with the `multipart` feature |
-| `axum-extra` | reads query parameters or cookie API keys on the server, with the `cookie` and `query` features |
-| `bon` | derives builders (`--enable-builders`) |
-| `futures` | returns or sends a server's `text/event-stream` as a [`BoxStream`][rustdoc-futures-boxstream] |
-| `http` | emits header constants or [`HeaderMap`][rustdoc-http-header-map] conversions |
-| `indexmap` | emits [`IndexMap`][rustdoc-indexmap-map]/[`IndexSet`][rustdoc-indexmap-set] collection types |
-| `jiff` | maps `date`, `date-time`, `time`, or `duration` formats |
-| `oas3-gen-support` | uses runtime derives, diagnostics, `multipleOf` checks, or reads event streams on the client |
-| `regex` | emits `pattern` validation constants |
-| `reqwest` | performs `client-mod` HTTP calls; the `form` feature sends `application/x-www-form-urlencoded` bodies |
-| `reqwest_cookie_store` | sends cookie API keys or encodes cookie parameters from the client |
-| `secrecy` | stores API keys and bearer tokens |
-| `serde` | derives [`Serialize`][rustdoc-serde-serialize]/[`Deserialize`][rustdoc-serde-deserialize] |
-| `serde_html_form` | serializes query parameters on the client, with only its `ser` and `std` features |
-| `serde_json` | handles freeform [`serde_json::Value`][rustdoc-serde-json-value] payloads |
-| `serde_with` | applies `serde_as` conversions, with `jiff_1` when the generated code also references `jiff` |
-| `uuid` | maps the `uuid` format |
-| `validator` | derives [`Validate`][rustdoc-validate] |
+| Crate | Added when the generated code |
+|---|---|
+| `anyhow` | Returns [`anyhow::Result`][rustdoc-anyhow-result] from client or server methods |
+| `axum` | Builds a `server-mod` router and extractors (with the `multipart` feature) |
+| `axum-extra` | Reads query parameters or cookies on the server (with `cookie` and `query`) |
+| `bon` | Derives builders via `--enable-builders` |
+| `futures` | Streams `text/event-stream` responses on the server using [`BoxStream`][rustdoc-futures-boxstream] |
+| `http` | Emits header constants, status codes, or [`HeaderMap`][rustdoc-http-header-map] conversions |
+| `indexmap` | Emits [`IndexMap`][rustdoc-indexmap-map] or [`IndexSet`][rustdoc-indexmap-set] collections |
+| `jiff` | Maps `date`, `date-time`, `time`, or `duration` formats |
+| `oas3-gen-support` | Uses runtime derives, diagnostics, `multipleOf` checks, comma-separated query adapters, or client event streams |
+| `regex` | Emits compiled regular expressions for `pattern` validation |
+| `reqwest` | Performs `client-mod` HTTP calls (including `form`, `json`, `multipart`, `http2`, `native-tls`, `query`, and `stream`) |
+| `reqwest_cookie_store` | Sends cookie API keys or encodes cookie parameters on the client |
+| `secrecy` | Stores API keys and bearer tokens |
+| `serde` | Derives [`Serialize`][rustdoc-serde-serialize] or [`Deserialize`][rustdoc-serde-deserialize] |
+| `serde_html_form` | Serializes query parameters on the client (`ser` and `std` features only) |
+| `serde_json` | Uses freeform [`serde_json::Value`][rustdoc-serde-json-value] or JSON helpers |
+| `serde_with` | Applies `serde_as` adapters (adds `indexmap_2` when `indexmap` is used and `jiff_1` when `jiff` is used) |
+| `uuid` | Maps `format: uuid` |
+| `validator` | Derives [`Validate`][rustdoc-validate] |
 
-`serde_json` gains the `preserve_order` feature under the default collection policy so
-that freeform JSON objects keep their key order. With
-[`--no-ordered-collections`](./schema-types.md#ordering-and-collections) the feature is
-omitted. Likewise, `validator` gains its `indexmap` feature when the generated code also
-uses `indexmap`. The feature checks the length of an `IndexSet` or `IndexMap` field,
-such as the `maxItems` limit on the `tags` of `NewPet`.
+Two features depend on your collection policy. Under the default ordered collection
+policy, `serde_json` enables `preserve_order` so freeform JSON objects keep their key
+order; passing [`--no-ordered-collections`](./schema-types.md#ordering-and-collections)
+omits that feature. Likewise, `validator` enables its `indexmap` feature whenever the
+generated code references `indexmap`, allowing length checks like `maxItems` on
+`IndexSet` and `IndexMap` fields (such as `NewPet.tags`).
+
+## Visibility
+
+Use `--visibility` to control how broadly generated items are exported. Leave the
+default `public` when other crates will import the generated API, or tighten it to
+`crate` when the generated code is internal to a single crate:
+
+```text
+-C, --visibility <LEVEL>
+```
+
+| Value | Modifier | When to use it |
+|---|---|---|
+| `public` (default) | `pub` | Library crates and workspace output shared across crates |
+| `crate` | `pub(crate)` | Internal API modules used anywhere inside one crate |
+| `file` | `pub(super)` | Items kept private to the generated module itself |
+
+The chosen modifier applies to generated structs, enums, fields, and methods, including
+[enum helper methods](./enum-types.md#helper-methods). With `--visibility crate`, for
+example, `Pet` and every one of its fields are `pub(crate)`.
+
+In module output, `file` (`pub(super)`) lets `client.rs` or `server.rs` reach the types
+in `types.rs`, while `mod.rs` or `lib.rs` emits no re-exports. Always keep `--visibility
+public` when generating a [workspace crate](#workspace-crate-output) that other crates
+depend on. Restricting visibility to `crate` or `file` prevents callers in other crates
+from reaching the re-exported items in `lib.rs`.
 
 ## Operation Filtering
 
-You may only need a few operations from a large API. Use `--only` to select those
-operations, or `--exclude` to leave specific operations out. You can use one of these
-flags at a time.
+When an OpenAPI specification defines many endpoints and your application only needs a
+subset, use `--only` to select specific operations or `--exclude` to drop specific ones.
+You can pass one of these flags per invocation, not both together:
 
 ```text
 --only <id1,id2,...>
 --exclude <id1,id2,...>
 ```
 
-Both flags take the normalized `snake_case` operation IDs that `oas3-gen list operations`
-shows, separated by commas. Filtering uses these IDs before any
-[`--fn-name`](#function-name-overrides) overrides. For example,
-`--only list_pets,create_pet` keeps the petstore's `listPets` and `createPet`
-operations, and `--exclude upload_pet_image` keeps every operation except
-`uploadPetImage`.
+Both flags accept comma-separated normalized `snake_case` operation IDs, the same IDs
+printed by `oas3-gen list operations -i spec.json`. Filtering happens before any
+[`--fn-name`](#function-name-overrides) overrides take effect. In the petstore,
+`--only list_pets,create_pet` keeps `listPets` and `createPet`, while
+`--exclude upload_pet_image` keeps every operation except `uploadPetImage`.
 
-A client omits the methods you filter out, and a server omits their trait methods and
-routes. In a server, a callback follows the operation that declares it unless you name
-the callback's own ID. See
+Filtered-out operations are omitted from client methods as well as from server trait
+methods and routes. On servers, callbacks follow the operation that declares them unless
+you name the callback's own ID explicitly. See
 [Choosing Operations and Names](./client-generation.md#choosing-operations-and-names)
-for a filtered client, and
-[the server version](./server-generation.md#choosing-operations-and-names) for
-callbacks.
+for a client example and
+[the server version](./server-generation.md#choosing-operations-and-names) for callback
+filtering.
 
 ### Schema Dependency Resolution
 
-Filtering an operation also filters the types needed to use it. The generator collects
-the schemas used by the selected operations' parameters, request bodies, and responses,
-then follows references from those schemas to other schemas. For example, the
-petstore's `listPets` returns `Pets`, an array of `Pet` values. Selecting only
-`list_pets` also generates the schemas `Pet` refers to, such as `Species` and
-`PetStatus`, though the operation doesn't refer to them directly.
+Operation filtering trims unused types along with unused methods. `oas3-gen` gathers
+the schemas referenced by your selected operations' parameters, request bodies, and
+responses, then walks their references transitively. Selecting only `list_pets` pulls
+in `Pets` and `Pet`, plus `Species`, `PetStatus`, and every other schema `Pet` depends
+on, while leaving unrelated schemas out.
 
 ## Schema Filtering
 
-By default, the generator includes schemas used by the selected operations and the
-schemas they depend on. Pass `--all-schemas` when you also need types that no operation
-references.
+By default, `oas3-gen` emits only schemas reachable from the selected operations. If
+your specification also defines shared models in `components.schemas` that no operation
+references yet, pass `--all-schemas` to generate all of them:
 
 ```text
 --all-schemas
 ```
 
-Suppose a specification defines `Pet`, `Category`, `Store`, and `Inventory`, but its
-operations only use `Pet` and `Category`. By default, the output contains `Pet` and
-`Category`, and with `--verbose` the generator reports how many orphaned schemas it
-skipped. With `--all-schemas`, the output contains all four types.
+For example, if a specification defines `Pet`, `Category`, `Store`, and `Inventory`,
+and its operations only use `Pet` and `Category`, the default run emits `Pet` and
+`Category` (passing `--verbose` reports how many orphaned schemas were skipped). Adding
+`--all-schemas` emits all four.
 
-You can't combine `--all-schemas` with `--only` or `--exclude` in one command. If you
-need both a complete set of types and a filtered client, generate two outputs:
+You can't combine `--all-schemas` with `--only` or `--exclude` in the same command. If
+you want both every schema in the document and a trimmed client, run two commands:
 
 ```bash
 cargo run -- generate types -i spec.json -o types.rs --all-schemas
 cargo run -- generate client -i spec.json -o client.rs --only list_pets
 ```
 
-The first file contains all schemas. The second contains the filtered client and its own
-required types; these commands don't make the client import types from the first file.
+The first file holds all schemas, and the second holds the filtered client together
+with the types its methods need (each output is self-contained; the client doesn't
+import from `types.rs`).
 
 ## API Name Override
 
-Use `--api-name` to name the client struct in `client` or `client-mod` mode, or the
-server trait in `server-mod` mode. The generator converts the supplied name to
-`PascalCase`.
+Use `--api-name` to override the generated client struct name (in `client` and
+`client-mod` modes) or the generated service trait name (in `server-mod` mode). The
+supplied name is normalized to `PascalCase`:
 
 ```text
 --api-name <NAME>
 ```
 
-By default, the client name comes from the specification's `info.title`. For example,
-the petstore's title, `"Petstore"`, becomes `PetstoreClient`; an empty title produces
-`ApiClient`. The default server trait name is `ApiServer`. Changing the API name doesn't
-rename the operations; use [`--fn-name`](#function-name-overrides) for those. See
-[naming the client](./client-generation.md#choosing-operations-and-names) and
-[naming the server trait](./server-generation.md#choosing-operations-and-names) for
-examples.
+Without `--api-name`, client names come from the document's `info.title` (`"Petstore"`
+becomes `PetstoreClient`, and an empty title falls back to `ApiClient`), while server
+traits default to `ApiServer`. Renaming the client or trait leaves method names
+unchanged; use [`--fn-name`](#function-name-overrides) to rename methods. See the
+[client](./client-generation.md#choosing-operations-and-names) and
+[server](./server-generation.md#choosing-operations-and-names) chapters for examples.
 
 ## Function Name Overrides
 
-Use `--fn-name` to choose the generated client or server method name for an operation.
-The key is its `operationId` from the specification; the generator also accepts the
-normalized operation ID shown by `oas3-gen list operations`. Repeat the flag to rename
-more than one operation.
+Use `--fn-name` when an OpenAPI `operationId` produces an awkward method name and you
+want to choose your own. You can match an operation by its raw `operationId` or by the
+normalized ID from `oas3-gen list operations`, and repeat the flag for multiple
+operations:
 
 ```text
 --fn-name <ID=NAME>
 ```
 
-The generator converts your method name to `snake_case` and uses it to derive the
-request type's name. For example, `--fn-name listPets=fetch_all_pets` produces the
-method `fetch_all_pets` and the request type `FetchAllPetsRequest`. Use the new names
-when calling the client or implementing the server trait, as
+Your chosen name is converted to `snake_case` for the method and `PascalCase` for its
+request struct. Passing `--fn-name listPets=fetch_all_pets` produces `fetch_all_pets()`
+and `FetchAllPetsRequest`. See
 [Choosing Operations and Names](./client-generation.md#choosing-operations-and-names)
-shows.
-
-## Visibility
-
-Use `--visibility` to choose where generated items can be accessed. The default,
-`public`, makes them available to other crates. Choose `crate` when the generated API
-is an internal part of your application.
-
-```text
--C, --visibility <LEVEL>
-```
-
-| Value | Modifier | Use Case |
-|-------|----------|----------|
-| `public` (default) | `pub` | Library distribution |
-| `crate` | `pub(crate)` | Internal crate types |
-| `file` | `pub(super)` | Items used only inside the generated module |
-
-The modifier applies to generated types, their fields, and their methods, such as the
-[helper methods](./enum-types.md#helper-methods) on unions. With `--visibility crate`,
-for example, the petstore's `Pet` struct and each of its fields are `pub(crate)`.
-
-In module output, `pub(super)` lets the generated files use each other's items:
-`client.rs` or `server.rs` can reach the types in `types.rs`. The module's `mod.rs` or
-`lib.rs` doesn't re-export anything, so the items stay inside the generated module.
-Keep the default `public` for a [workspace crate](#workspace-crate-output) that other
-crates depend on, because `crate` and `file` restrict the re-exports in `lib.rs`.
+for how that looks in client and server code.
 
 ## Header Emission
 
-Header name constants use [`http::HeaderName`][rustdoc-http-header-name], so you can
-refer to headers without repeating their string names. By default, the generator
-creates constants for request parameters and
-[response headers](./http.md#response-headers) used by the selected operations. Use
-`--all-headers` to include header parameters from `components/parameters` even when no
-operation references them.
+`oas3-gen` emits [`http::HeaderName`][rustdoc-http-header-name] constants for custom
+headers so generated code (and your own code) can reference them without repeating string
+literals. By default, only request headers and
+[response headers](./http.md#response-headers) used by the selected operations get
+constants. Pass `--all-headers` to also emit constants for unreferenced header
+parameters defined under `components.parameters`:
 
 ```text
 --all-headers
 ```
 
-For example, the petstore's `showPetById` operation uses an `x-api-version` header, so
-the output contains an `X_API_VERSION` constant. The document also declares an
-`x-debug-trace` header parameter in `components/parameters` that no operation uses. With
-`--all-headers`, the output gains a constant for it:
+In the petstore, `showPetById` uses `x-api-version`, so `X_API_VERSION` is always
+emitted. The document also defines an unused `x-debug-trace` header in
+`components.parameters`; adding `--all-headers` generates a constant for it as well:
 
 ```rust
 pub const X_DEBUG_TRACE: http::HeaderName = http::HeaderName::from_static(
@@ -283,73 +286,70 @@ pub const X_DEBUG_TRACE: http::HeaderName = http::HeaderName::from_static(
 );
 ```
 
-Headers that the `http` crate already names are the exception. The
-[`http::header`][rustdoc-http-header-constants] module declares constants for standard
-headers such as `Content-Type`, `Location`, and `Authorization`. The generator doesn't
-declare its own constant for any of them; generated code refers to `http`'s constant,
-such as `http::header::LOCATION`, instead.
+Two rules keep header output tidy:
 
-OpenAPI says to ignore header parameters named `Accept`, `Content-Type`, or
-`Authorization`, so the generator leaves them out of request types. Media types cover
-`Accept` and `Content-Type`, and security schemes cover `Authorization`. For example,
-the petstore's `listAuditEvents` declares a required `Authorization` header parameter,
-yet its request struct has no header field. To send credentials in `Authorization`,
-declare a [security scheme](./http.md#security-schemes), as that operation also does.
+- Standard headers that already exist in [`http::header`][rustdoc-http-header-constants]
+  (such as `Content-Type`, `Location`, and `Authorization`) never get duplicate
+  constants; generated code uses `http::header::LOCATION` and its siblings directly.
+- Following the OpenAPI specification, header parameters named `Accept`, `Content-Type`,
+  or `Authorization` are ignored and left out of request structs, because media types
+  govern `Accept` and `Content-Type` while [security schemes](./http.md#security-schemes)
+  govern `Authorization`. For example, even though `listAuditEvents` declares a
+  required `Authorization` header parameter, its request struct has no header field. Its
+  credentials come from its security schemes instead.
 
 ## Builder Generation
 
-Use `--enable-builders` when you want to construct generated values through setter
-methods. The generator adds [`bon::Builder`][rustdoc-bon-builder] derives to schema
-structs and `#[builder]` constructors to request structs. A request constructor
-assembles the nested parameter structs and validates the request before returning it.
+Pass `--enable-builders` to add [`bon::Builder`][rustdoc-bon-builder] derives to schema
+structs and validating `#[builder]` constructors to request structs:
 
 ```text
 --enable-builders
 ```
 
-Builders are disabled by default, and enabling them adds a `bon` dependency. The
-[Builder Pattern](./builders.md) chapter shows
+Builders are off by default so you don't pay for the `bon` procedural macro dependency
+unless you want them. Read [Builder Pattern](./builders.md) to see
 [what changes in the generated code](./builders.md#what-changes-in-the-generated-code),
 how to [add `bon` to your project](./builders.md#adding-bon-to-your-project), and how
-to use each kind of builder.
+schema and request builders differ.
 
 ## Raw Response Bodies
 
-Use `--raw-body` when a client downloads bodies you don't want to hold in memory all at
-once, such as large files. By default, the client reads each binary response body into a
-[`Vec<u8>`][rustdoc-vec] before it returns. With the flag, the client returns the body
-unread as a [`reqwest::Body`][rustdoc-reqwest-body], and your code reads it as it arrives.
+By default, a generated client reads every binary response body into a
+[`Vec<u8>`][rustdoc-vec] before returning. Pass `--raw-body` to receive binary bodies
+unread as a [`reqwest::Body`][rustdoc-reqwest-body] so you can stream large downloads
+chunk by chunk:
 
 ```text
 --raw-body
 ```
 
-For example, the petstore client's `get_pet_photo()` returns
-`ApiResponse<reqwest::Body, Problem>` instead of `ApiResponse<Vec<u8>, Problem>`. The
-flag doesn't change request bodies or `server-mod` output.
-[Streaming Binary Bodies](./client-generation.md#streaming-binary-bodies) lists the
-response bodies it affects and shows how to read one as a stream.
+With `--raw-body`, `get_pet_photo()` returns `ApiResponse<reqwest::Body, Problem>`
+instead of `ApiResponse<Vec<u8>, Problem>`. This flag affects only client binary
+response bodies; request bodies and `server-mod` output don't change. See
+[Streaming Binary Bodies](./client-generation.md#streaming-binary-bodies) for which
+media types it covers and a complete streaming example.
 
 ## Documentation Formatting
 
-Descriptions and summaries in the OpenAPI document become documentation comments in the
-generated code. Use `--doc-format` to format longer comments with the external
-[mdformat](https://github.com/executablebooks/mdformat) tool. The generator sends text
-longer than 100 bytes to `mdformat` with a line-wrap setting of 100 characters.
+Summaries and descriptions in your OpenAPI specification become `///` doc comments in
+the generated Rust files. Pass `--doc-format` to pipe comments longer than 100 bytes
+through the external [mdformat](https://github.com/executablebooks/mdformat) formatter
+with a 100-character wrap width:
 
 ```text
 --doc-format
 ```
 
-Install `mdformat` and make sure it's available on your `PATH` before using the flag:
+Make sure `mdformat` is installed on your `PATH` before using this flag:
 
 ```bash
 pip install mdformat
 ```
 
-Without the flag, the generator preserves documentation text while converting escaped
-newlines to line breaks, so a long description can remain on one line. With the flag,
-the petstore's `CollarTelemetry` description is wrapped into multiple lines:
+Without `--doc-format`, escaped newlines become line breaks, but long single-line
+descriptions remain unwrapped. With `--doc-format`, long descriptions like the
+petstore's `CollarTelemetry` comment are wrapped across lines:
 
 ```rust
 /// A batch of smart-collar readings, written with JSON Schema 2020-12 keywords. Keywords without a Rust
@@ -359,77 +359,74 @@ pub struct CollarTelemetry {
 }
 ```
 
-## Known Limitations
-
-The following constraints and serialization options aren't fully represented in the
-generated code. The petstore examples show where each limitation applies:
-
-- With `--no-ordered-collections`, an array with `uniqueItems: true`, such as
-  the `tags` of `Pet`, is a `Vec` and accepts repeated items. See
-  [Ordering and Collections](./schema-types.md#ordering-and-collections).
-- An optional field that also allows `null` is an `Option<T>`, so JSON `null`
-  and a missing property both decode as `None`, and `None` is left out when
-  serializing. A client therefore can't send `null` to clear a field with a
-  JSON merge patch, such as the `nickname` in the `PetPatch` body of
-  `updatePet`. Likewise, a field without a type, such as `anyValue` in
-  `CollarTelemetry`, decodes `null` as `None`.
-- The generator ignores `allowReserved` on query parameters. The client
-  percent-encodes reserved characters, such as the `/` in a `q` value for
-  `searchPets`.
-- A query parameter's value must be a scalar or an array of scalars. A JSON
-  object or an array of arrays in an untyped parameter, such as `filter` on
-  `searchPets`, makes the client method return an error before it sends the
-  request.
-- An `anyOf` whose branches each require a different property isn't enforced.
-  The `PetCarrier` schema requires either `wheels` or `straps`, but both become
-  optional fields, so a carrier with neither decodes successfully.
-- A multipart part name can't contain `"`, `\`, a carriage return, a line
-  feed, or another control character. The generator warns about quotes and line
-  breaks, as described in [Generation Warnings](./http.md#generation-warnings).
-- A `multipleOf` that the generator can't check exactly only appears in the
-  field's documentation. See [Multiples](./schema-types.md#multiples).
-
 ## Flag Summary
 
-This table collects the options used across the generation chapters. Defaults apply when
-you omit the corresponding option, and the last column links to each option's
-explanation. Run `oas3-gen generate --help` to see the command-line help, including
-input, output, and terminal options.
+This table collects every code-generation option covered across the book, grouped by
+what it controls. Run `oas3-gen generate --help` for input/output paths (`-i`, `-o`)
+and terminal formatting options (`--color`, `--theme`, `-v`, `-q`).
 
-| Flag | Default | Description | Details |
-|------|---------|-------------|---------|
-| `mode` | `types` | Generation mode: `types`, `client`, `client-mod`, `server-mod` | [Generation Modes](#generation-modes) |
-| `-w, --workspace` | `false` | Emit a workspace-compatible `Cargo.toml` with sources in `src/`; requires `client-mod` or `server-mod` | [Workspace Crate Output](#workspace-crate-output) |
-| `--module-version` | `0.0.0` | Version written to the generated `Cargo.toml` `[package]` table; requires `--workspace` | [Generated Manifest](#generated-manifest) |
-| `-C, --visibility` | `public` | Item visibility: `public`, `crate`, `file` | [Visibility](#visibility) |
-| `--enum-mode` | `merge` | Enum duplicate handling: `merge`, `preserve`, `relaxed` | [Enum Mode](./enum-types.md#enum-mode) |
-| `--enum-layout` | `spec` | Variant ordering: `spec`, `sorted` | [Enum Layout](./enum-types.md#enum-layout) |
-| `--no-helpers` | `false` | Disable enum constructor helpers | [Helper Methods](./enum-types.md#helper-methods) |
-| `--odata-support` | `false` | Make `@odata.*` fields optional | [OData Support](./schema-types.md#odata-support) |
-| `-c, --customize` | *(none)* | Custom `serde_with` adapter; repeatable | [Type Customization](./schema-types.md#type-customization) |
-| `--fn-name` | *(none)* | Custom function name per operation (`ID=NAME`); repeatable | [Function Name Overrides](#function-name-overrides) |
-| `--api-name` | *(none)* | Name for the generated client struct or server trait | [API Name Override](#api-name-override) |
-| `--all-headers` | `false` | Emit header constants for all component-level headers | [Header Emission](#header-emission) |
-| `--enable-builders` | `false` | Enable `bon` builder derives and methods | [Builder Generation](#builder-generation) |
-| `--raw-body` | `false` | Return client binary response bodies as an unread `reqwest::Body` instead of `Vec<u8>` | [Raw Response Bodies](#raw-response-bodies) |
-| `--no-ordered-collections` | `false` | Emit [`HashMap`][rustdoc-hashmap]/[`Vec`][rustdoc-vec] instead of `indexmap` collection types | [Ordering and Collections](./schema-types.md#ordering-and-collections) |
-| `--doc-format` | `false` | Format documentation comments with `mdformat` | [Documentation Formatting](#documentation-formatting) |
-| `--only` | *(none)* | Include only specified operations | [Operation Filtering](#operation-filtering) |
-| `--exclude` | *(none)* | Exclude specified operations | [Operation Filtering](#operation-filtering) |
-| `--all-schemas` | `false` | Generate all schemas regardless of usage | [Schema Filtering](#schema-filtering) |
+| Flag | Default | Purpose | Details |
+|---|---|---|---|
+| `mode` | `types` | Output mode: `types`, `client`, `client-mod`, or `server-mod` | [Generation Modes](#generation-modes) |
+| `-w, --workspace` | `false` | Emit a standalone/workspace crate with `Cargo.toml` and `src/` (`client-mod` or `server-mod` only) | [Workspace Crate Output](#workspace-crate-output) |
+| `--module-version` | `0.0.0` | Package version in the generated `Cargo.toml` (requires `--workspace`) | [Generated Manifest](#generated-manifest) |
+| `-C, --visibility` | `public` | Item visibility: `public`, `crate`, or `file` | [Visibility](#visibility) |
+| `--only` | *(none)* | Generate only the listed comma-separated operation IDs | [Operation Filtering](#operation-filtering) |
+| `--exclude` | *(none)* | Omit the listed comma-separated operation IDs | [Operation Filtering](#operation-filtering) |
+| `--all-schemas` | `false` | Generate unreferenced component schemas too | [Schema Filtering](#schema-filtering) |
+| `--api-name` | *(none)* | Custom name for the client struct or server trait | [API Name Override](#api-name-override) |
+| `--fn-name` | *(none)* | Rename an operation method and request struct (`ID=NAME`); repeatable | [Function Name Overrides](#function-name-overrides) |
+| `--all-headers` | `false` | Emit header constants for unused component-level header parameters | [Header Emission](#header-emission) |
+| `--enable-builders` | `false` | Add `bon` builders to schema and request structs | [Builder Generation](#builder-generation) |
+| `--raw-body` | `false` | Return client binary responses as unread `reqwest::Body` instead of `Vec<u8>` | [Raw Response Bodies](#raw-response-bodies) |
+| `--doc-format` | `false` | Wrap long generated doc comments with `mdformat` | [Documentation Formatting](#documentation-formatting) |
+| `--no-ordered-collections` | `false` | Use [`HashMap`][rustdoc-hashmap] and [`Vec`][rustdoc-vec] instead of `indexmap` collections | [Ordering and Collections](./schema-types.md#ordering-and-collections) |
+| `--odata-support` | `false` | Make `@odata.*` properties optional on eligible structs | [OData Support](./schema-types.md#odata-support) |
+| `-c, --customize` | *(none)* | Attach a custom `serde_with` adapter (`TYPE=PATH`); repeatable | [Type Customization](./schema-types.md#type-customization) |
+| `--enum-mode` | `merge` | Enum duplicate and case handling: `merge`, `preserve`, or `relaxed` | [Enum Mode](./enum-types.md#enum-mode) |
+| `--enum-layout` | `spec` | Enum variant ordering: `spec` or `sorted` | [Enum Layout](./enum-types.md#enum-layout) |
+| `--no-helpers` | `false` | Omit enum variant constructor helpers | [Helper Methods](./enum-types.md#helper-methods) |
 
-[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.104/anyhow/type.Result.html
-[rustdoc-bon-builder]: https://docs.rs/bon/3.10.2/bon/derive.Builder.html
+## Known Limitations
+
+Some OpenAPI and JSON Schema rules aren't fully represented or enforced in the
+generated code. Each item below notes the petstore example where it applies:
+
+- Under `--no-ordered-collections`, an array with `uniqueItems: true` (like `Pet.tags`)
+  becomes a plain `Vec` and accepts repeated elements. See
+  [Ordering and Collections](./schema-types.md#ordering-and-collections).
+- A property that is both optional and nullable becomes `Option<T>`, so missing fields
+  and explicit `null` both deserialize to `None`, and `None` is omitted when
+  serializing. Clients therefore can't send JSON `null` to clear a field in a JSON
+  merge patch (such as `PetPatch.nickname` on `updatePet`), and an untyped field like
+  `CollarTelemetry.anyValue` also decodes `null` as `None`.
+- The generator ignores `allowReserved` on query parameters, so the client still
+  percent-encodes reserved characters like `/` (for example, in `searchPets`'s `q`
+  parameter).
+- Query parameter values must be scalars or arrays of scalars. Putting a JSON object or
+  nested array inside an untyped query parameter (like `searchPets`'s `filter`) causes
+  the client method to return an error before sending the request.
+- An `anyOf` whose branches require different fields isn't enforced during
+  deserialization. `PetCarrier` requires either `wheels` or `straps`, yet both become
+  optional fields, so an object with neither still decodes.
+- Multipart part names can't include `"`, `\`, carriage returns, line feeds, or other
+  control characters. The generator warns when a name contains quotes or line breaks;
+  see [Generation Warnings](./http.md#generation-warnings).
+- A `multipleOf` constraint that can't be checked as an integer or `u32` ratio appears
+  only in the field's doc comment. See [Multiples](./schema-types.md#multiples).
+
+[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.105/anyhow/type.Result.html
+[rustdoc-bon-builder]: https://docs.rs/bon/3.11.0/bon/derive.Builder.html
 [rustdoc-futures-boxstream]: https://docs.rs/futures/0.3.34/futures/stream/type.BoxStream.html
 [rustdoc-hashmap]: https://doc.rust-lang.org/std/collections/struct.HashMap.html
-[rustdoc-http-header-constants]: https://docs.rs/http/1.5.0/http/header/index.html#constants
-[rustdoc-http-header-map]: https://docs.rs/http/1.5.0/http/header/struct.HeaderMap.html
-[rustdoc-http-header-name]: https://docs.rs/http/1.5.0/http/header/struct.HeaderName.html
-[rustdoc-indexmap-map]: https://docs.rs/indexmap/2.14.2/indexmap/map/struct.IndexMap.html
-[rustdoc-indexmap-set]: https://docs.rs/indexmap/2.14.2/indexmap/set/struct.IndexSet.html
+[rustdoc-http-header-constants]: https://docs.rs/http/1.6.0/http/header/index.html#constants
+[rustdoc-http-header-map]: https://docs.rs/http/1.6.0/http/header/struct.HeaderMap.html
+[rustdoc-http-header-name]: https://docs.rs/http/1.6.0/http/header/struct.HeaderName.html
+[rustdoc-indexmap-map]: https://docs.rs/indexmap/2.15.0/indexmap/map/struct.IndexMap.html
+[rustdoc-indexmap-set]: https://docs.rs/indexmap/2.15.0/indexmap/set/struct.IndexSet.html
 [rustdoc-reqwest-body]: https://docs.rs/reqwest/0.13.5/reqwest/struct.Body.html
-[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.229/serde/trait.Deserialize.html
-[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.154/serde_json/enum.Value.html
-[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.229/serde/trait.Serialize.html
+[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.230/serde/trait.Deserialize.html
+[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.157/serde_json/enum.Value.html
+[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.230/serde/trait.Serialize.html
 [rustdoc-validate]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html
 [rustdoc-vec]: https://doc.rust-lang.org/std/vec/struct.Vec.html

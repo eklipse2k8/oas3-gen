@@ -1,21 +1,30 @@
 # Builder Pattern with `bon`
 
-When you construct a generated type with a struct literal, you supply a value for every
-field. This includes writing `None` for optional fields you don't need. A *builder* lets
-you set fields through methods and then construct the value with a call to `build()` .
+When you construct a generated struct with a struct literal, Rust requires a value for
+every field, including `None` for optional fields you don't need. A *builder* lets you
+set fields by name through method calls and finish with `build()`.
 
-Schema builders return a value directly. Request builders also validate the request and
-return a `Result` . We'll use both forms and see which checks happen during compilation
-and which happen at runtime.
+`oas3-gen` generates two kinds of builders. Schema builders return the struct directly,
+while request builders also run validation and return a [`Result`][rustdoc-result]. In
+this chapter, we'll enable builders, look at what changes in the generated code, and see
+which mistakes the compiler catches versus which ones show up at runtime.
 
-The examples use the petstore fixture, `fixtures/petstore.json` . Its `NewPet` schema
-holds the fields a caller supplies when adding a pet: a required `name` and `species` ,
-and five optional fields. Your generated types will reflect the fields in your own
-specification. Code excerpts omit imports. Put construction examples inside a function;
-examples that use `?` need a compatible return type, such as
-[`anyhow::Result<()>`][rustdoc-anyhow-result] .
+The examples come from the petstore fixture, `fixtures/petstore.json`. Its `NewPet`
+schema holds the fields a caller sends when adding a pet: a required `name` and
+`species`, plus five optional fields. Your own generated types will match the fields in
+your specification. Code excerpts omit imports; place construction examples inside a
+function, and give any function that uses `?` a compatible return type such as
+[`anyhow::Result<()>`][rustdoc-anyhow-result].
 
-Let's begin with a struct literal:
+- [Enabling Builders](#enabling-builders)
+- [Adding `bon` to Your Project](#adding-bon-to-your-project)
+- [What Changes in the Generated Code](#what-changes-in-the-generated-code)
+- [A Side-by-Side Comparison](#a-side-by-side-comparison)
+- [Using Builders in Tests](#using-builders-in-tests)
+- [Combining with Other Flags](#combining-with-other-flags)
+- [Trade-offs](#trade-offs)
+
+Let's start by constructing a `NewPet` with an ordinary struct literal:
 
 ```rust
 let pet = NewPet {
@@ -29,8 +38,8 @@ let pet = NewPet {
 };
 ```
 
-We want to supply a name and a species, leaving the optional fields unset. With builders
-enabled, we can write that as:
+Here we only want to supply a name and a species, yet we still have to list all five
+optional fields as `None`. With builders enabled, we can write the same value like this:
 
 ```rust
 let pet = NewPet::builder()
@@ -39,50 +48,52 @@ let pet = NewPet::builder()
     .build();
 ```
 
-The builder supplies `None` for the optional fields and requires `name` and `species`
-before `build()` is available.
+The builder fills in `None` for the optional fields we left out, and it won't let us
+call `build()` until we've supplied both `name` and `species`.
 
 ## Enabling Builders
 
-Pass `--enable-builders` during code generation:
+Pass `--enable-builders` when you generate code:
 
 ```bash
 oas3-gen generate client-mod -i api.json -o src/api/ --enable-builders
 ```
 
-You can use this flag with any generation mode: `types` , `client` , `client-mod` , or
-`server-mod` . The generated code uses the [`bon`](https://docs.rs/bon/3.10.2/bon/)
-crate to create the builder methods.
+This flag works with every generation mode: `types`, `client`, `client-mod`, and
+`server-mod`. The generated code relies on the [`bon`][rustdoc-bon] crate to create the
+builder methods.
 
 ## Adding `bon` to Your Project
 
-If you're including generated source files in an existing crate, add `bon` to that
-crate's `Cargo.toml` :
+If you're placing generated source files into an existing crate, add `bon` to that
+crate's `Cargo.toml`:
 
 ```toml
 [dependencies]
 bon = { version = "3.10", features = ["implied-bounds"] }
 ```
 
-The compiler needs this dependency to resolve the generated `bon` attributes. If your
-crate already declares a compatible version, use that dependency. When you generate a
-crate with `--workspace` , the generator adds the dependency for you. See
-[Workspace Crate Output](./generation-options.md#workspace-crate-output) .
+The compiler needs `bon` to expand the generated builder attributes. If your crate
+already depends on a compatible version, keep that entry (with the `implied-bounds`
+feature enabled). When you generate a standalone crate with `--workspace`, the generator
+writes this dependency for you; see
+[Workspace Crate Output](./generation-options.md#workspace-crate-output).
 
 ## What Changes in the Generated Code
 
-The generator adds builders in two places. Schema structs receive a
-[`bon::Builder`][rustdoc-bon-builder] derive. Request structs receive a constructor with
-a `#[builder]` attribute. These produce similar method chains, but their `build()`
-methods have different return types.
+Enabling builders changes two kinds of generated types. Schema structs gain a
+[`bon::Builder`][rustdoc-bon-builder] derive, and request structs gain a `new()`
+constructor marked with `#[builder]`. Their call sites look alike, but their `build()`
+methods behave differently.
 
 ### Schema Structs
 
-Schema structs represent objects from your OpenAPI schemas. Without builders, our
-`NewPet` definition looks like this:
+Schema structs represent objects from your OpenAPI schemas. Without `--enable-builders`,
+`NewPet` looks like this:
 
 ```rust
 /// The fields a caller supplies when adding a pet.
+#[serde_with::serde_as]
 #[serde_with::skip_serializing_none]
 #[derive(
     Debug,
@@ -103,16 +114,16 @@ pub struct NewPet {
     #[serde(rename = "weightKg")]
     #[validate(range(max = 500.0, exclusive_min = 0.0))]
     pub weight_kg: Option<f64>,
-    #[validate(regex(path = "REGEX_NEW_PET_MICROCHIP"))]
+    #[validate(regex(path = "REGEX_PET_MICROCHIP"))]
     pub microchip: Option<String>,
+    #[serde_as(as = "Option<serde_with::SetPreventDuplicates<_>>")]
     #[validate(length(max = 10u64))]
     pub tags: Option<indexmap::IndexSet<String>>,
 }
 ```
 
-With `--enable-builders` , the generator adds [`bon::Builder`][rustdoc-bon-builder] to
-the end of the derive list. The rest of the definition doesn't change, so this excerpt
-shows only the new `derive` attribute:
+When we turn on `--enable-builders`, the only change is [`bon::Builder`][rustdoc-bon-builder]
+at the end of the `derive` list:
 
 ```rust
 #[derive(
@@ -126,8 +137,8 @@ shows only the new `derive` attribute:
 )]
 ```
 
-The derive adds the `NewPet::builder()` associated function. We can use it to set an
-optional weight as well as the required fields:
+That derive generates `NewPet::builder()`. Let's set the optional weight along with the
+required fields:
 
 ```rust
 let pet = NewPet::builder()
@@ -137,17 +148,15 @@ let pet = NewPet::builder()
     .build();
 ```
 
-Notice that `weight_kg()` accepts an [`f64`][rustdoc-f64] . The builder wraps it in
-`Some` for us. If we leave out that call, `weight_kg` is `None` , as in our first
-example.
+Notice that `weight_kg()` takes an [`f64`][rustdoc-f64] directly. The builder wraps it
+in `Some` for us, and any optional setter we omit stays `None`.
 
-Here, `build()` returns a `NewPet` directly. The derive does not call
-[`validator::Validate::validate()`][rustdoc-validate-method] . The `#[validate]`
-attributes above come from the schema's constraints: `name` must be 1 to 64 characters
-long, `weight_kg` must be greater than 0 and at most 500, `microchip` must match the
-schema's pattern, and `tags` can hold at most 10 entries. To check them, call
-`validate()` on the constructed value with the [`validator::Validate`][rustdoc-validate]
-trait in scope:
+Also notice that `build()` returns `NewPet` directly rather than a `Result`. Deriving
+`bon::Builder` does not run [`validator::Validate::validate()`][rustdoc-validate-method].
+Even though `NewPet` carries `#[validate]` attributes for `name`, `weight_kg`,
+`microchip`, and `tags`, constructing the struct won't check them. To check those
+constraints yourself, bring [`validator::Validate`][rustdoc-validate] into scope and
+call `validate()`:
 
 ```rust
 use validator::Validate;
@@ -155,17 +164,14 @@ use validator::Validate;
 pet.validate()?;
 ```
 
-Validation depends on the schema's constraints. For example, a `multipleOf` constraint
-becomes a custom check: the petstore's `CollarTelemetry` schema declares `multipleOf: 5`
-for `batteryPercent` , so that field validates with `oas3_gen_support::multiple_of::<5>`
-.
+See [Field Validation](./schema-types.md#field-validation) for the full list of schema
+constraints the generator turns into `#[validate]` attributes.
 
 ### Request Structs
 
-Request structs group parameters into nested structs for paths, query strings, and
-headers. For example, the petstore fixture's `ShowPetByIdRequest` contains both a path
-parameter and headers. It derives [`validator::Validate`][rustdoc-validate] and marks
-the headers for nested validation:
+Request structs group an operation's parameters into nested structs for path segments,
+query strings, headers, cookies, and bodies. For example, `ShowPetByIdRequest` holds a
+path struct and a header struct, and marks the headers for nested validation:
 
 ```rust
 /// Get a pet
@@ -177,8 +183,9 @@ pub struct ShowPetByIdRequest {
 }
 ```
 
-With builders enabled, the generator adds a constructor that accepts the individual
-parameters and assembles those nested structs:
+With `--enable-builders`, the generator doesn't derive `bon::Builder` on the request
+struct itself. Instead, it emits a `new()` constructor that accepts each individual
+parameter, assembles the nested structs, and validates the result:
 
 ```rust
 #[bon::bon]
@@ -203,48 +210,48 @@ impl ShowPetByIdRequest {
 }
 ```
 
-The [`#[bon::bon]`][rustdoc-bon-attr] macro processes the constructor's `#[builder]`
-attribute, creating setters for `pet_id` , `if_none_match` , and `x_api_version` .
-Calling `build()` calls this constructor, including `request.validate()` . That's why a
-request builder returns a [`Result`][rustdoc-result] and the schema builder above
+The [`#[bon::bon]`][rustdoc-bon-attr] macro turns that `#[builder]` constructor into
+`ShowPetByIdRequest::builder()` with setters for `pet_id`, `if_none_match`, and
+`x_api_version`. When you call `build()`, it runs `new()`, including `request.validate()?`.
+That's why a request builder returns a [`Result`][rustdoc-result] while a schema builder
 returns its value directly.
 
-The same approach applies to requests with query parameters or request bodies: their
-constructor parameters become builder setters. For an [`Option<T>`][rustdoc-option]
-parameter, such as the optional `If-None-Match` header's `if_none_match` , you can
-supply a `T` or omit the setter to use `None` .
+Operations with query parameters, cookies, or request bodies work the same way: every
+constructor parameter becomes a setter on the builder. For an
+[`Option<T>`][rustdoc-option] parameter like `if_none_match`, you can pass a `T` or skip
+the setter to leave it as `None`.
 
-Server requests can also contain credentials for API key or bearer token authentication.
-Their builders accept a complete credentials struct through the `credentials()` setter.
-Building the request doesn't check whether a credential is authorized; your service
-performs that check. See
-[Constructing Requests in Tests](./server-generation.md#constructing-requests-in-tests)
-for an example and how it differs from HTTP extraction.
+Server requests can also carry a `credentials` field for API keys or bearer tokens.
+Their builders take the complete credentials struct through a `credentials()` setter.
+Calling `build()` doesn't check whether a key is authorized; your service handles
+authorization. [Constructing Requests in Tests](./server-generation.md#constructing-requests-in-tests)
+shows how to build server requests in tests and explains how that differs from HTTP
+extraction.
 
 ### Setter Names
 
-Setters usually have the same names as their fields or parameters. These names need an
-adjustment:
+Most setters have the exact same name as their field or parameter, with two exceptions:
 
 | Field or parameter | Setter | Reason |
 |---|---|---|
-| `build` or `builder` | `build_value()`, `builder_value()` | `bon` uses these names itself |
-| A name that starts with a digit, such as `_2fa` | `value_2fa()` | `bon` drops a leading underscore, and `2fa` isn't a valid name |
+| `build` or `builder` | `build_value()`, `builder_value()` | `bon` reserves `build` and `builder` for its own methods |
+| A name starting with a digit, such as `_2fa` | `value_2fa()` | `bon` strips leading underscores, and `2fa` isn't a valid identifier |
 
-For example, a schema with a `2fa` property generates the field `_2fa` , and you set it
-with `.value_2fa(...)` . The field itself keeps its name; only the setter changes. See
-[Generated Names](./schema-types.md#generated-names) for how property names become
-fields.
+For example, an OpenAPI property named `2fa` becomes the struct field `_2fa`, and its
+builder setter is `.value_2fa(...)`. Only the setter name changes; the field itself
+keeps `_2fa`. See [Generated Names](./schema-types.md#generated-names) for how OpenAPI
+names become Rust identifiers.
 
 ## A Side-by-Side Comparison
 
-Let's construct the request both ways. The following examples use the
-`ShowPetByIdRequest` from the previous section, and a `pet_id` of type
-[`uuid::Uuid`][rustdoc-uuid] , such as one parsed with `Uuid::parse_str()` .
+Let's build `ShowPetByIdRequest` both ways so we can compare them directly. Both
+examples assume `pet_id` is a [`uuid::Uuid`][rustdoc-uuid], such as one parsed with
+`Uuid::parse_str()`.
 
 ### Without Builders
 
-A struct literal requires us to assemble the path and header values ourselves:
+With a struct literal, we construct each nested struct ourselves and then call
+`validate()`:
 
 ```rust
 use validator::Validate;
@@ -259,14 +266,14 @@ let request = ShowPetByIdRequest {
 request.validate()?;
 ```
 
-The call to `validate()` checks the constraints after construction. In this example,
-`x_api_version` must be nonempty: the generator adds that check to a required string
-whose schema doesn't set its own length limits. Constructing the struct alone doesn't
-perform the check. The generated client also validates a request before sending it.
+Constructing the struct alone doesn't check its constraints; the call to `validate()`
+checks them afterward. Here, `x_api_version` must be nonempty because the generator adds
+a minimum length of 1 to any required string whose schema doesn't specify length bounds.
+A generated client also validates the request before sending it.
 
 ### With Builders
 
-The builder needs only the two required values:
+With the builder, we only name the two required parameters:
 
 ```rust
 let request = ShowPetByIdRequest::builder()
@@ -275,18 +282,19 @@ let request = ShowPetByIdRequest::builder()
     .build()?;
 ```
 
-This call constructs and validates the request. Omitting `pet_id()` or `x_api_version()`
-makes the call to `build()` a compilation error. If you supply an empty string to
-`x_api_version()` , the code compiles, but `build()` returns a validation error at
-runtime.
+The builder assembles `ShowPetByIdRequestPath` and `ShowPetByIdRequestHeader`, sets
+`if_none_match` to `None`, and validates the request before returning it.
 
-`bon` tracks which required setters you've called in the builder's type. This is called
-the *typestate pattern*. It checks that required values are present; the constructor's
-validation checks the supported constraints on those values.
+Notice how missing values and invalid values fail at different stages. `bon` tracks
+which required setters you've called in the builder's type, a technique known as the
+*typestate pattern*. If you leave out `.pet_id(...)` or `.x_api_version(...)`, calling
+`.build()` fails to compile. By contrast, if you pass an empty string to
+`.x_api_version("")`, the code compiles, and `.build()` returns a validation error at
+runtime.
 
 ## Using Builders in Tests
 
-Builders can help when a test only needs to vary a few fields. These tests use the
+Builders help in tests that only need to vary one or two fields at a time. Returning to
 `NewPet` from the start of the chapter:
 
 ```rust
@@ -312,19 +320,18 @@ fn test_new_pet_without_weight() {
 }
 ```
 
-The first test sets a weight, and the second leaves it unset. Neither test needs to
-assign `None` to the other optional fields. For types with many optional fields, this
-lets you keep the setup focused on the values the test uses.
+The first test sets `weight_kg`, and the second leaves it out. Neither test has to write
+`None` for `nickname`, `birth_date`, `microchip`, or `tags`.
 
-Builders can also reduce changes to calling code when a schema changes. Adding an
-optional field usually lets you keep existing builder calls, while struct literals that
-list every field need an additional assignment.
+Builders also isolate callers from some schema changes. When a later version of the
+specification adds a new optional property, existing builder calls usually keep
+compiling unchanged, whereas struct literals that name every field need an extra line.
 
 ## Combining with Other Flags
 
-You can enable builders alongside other generation options. For example, to keep
-generated items within your crate and accept enum values regardless of ASCII letter
-case, run:
+You can combine `--enable-builders` with any other generation option. For instance, to
+restrict generated items to your crate and deserialize enum values without caring about
+ASCII letter case, run:
 
 ```bash
 oas3-gen generate client-mod -i api.json -o src/api/ \
@@ -333,28 +340,29 @@ oas3-gen generate client-mod -i api.json -o src/api/ \
     --enum-mode relaxed
 ```
 
-The visibility setting applies to the generated structs and constructor methods. With
-`--visibility crate` , you can use them within your crate. See
+The visibility setting applies to the generated structs and their builder constructors
+alike, so `--visibility crate` keeps them visible throughout your crate. See
 [Visibility](./generation-options.md#visibility) and
-[Enum Mode](./enum-types.md#enum-mode) for the other options.
+[Enum Mode](./enum-types.md#enum-mode) for details on those flags.
 
 ## Trade-offs
 
-Enabling builders adds a procedural macro dependency to your project. `bon` expands the
-builder API during compilation, so include that work when assessing your project's build
-time. The amount of generated code depends on your schemas and operations.
+Because `bon` is a procedural macro crate, enabling builders adds compile-time macro
+expansion work that scales with the number of generated schemas and operations.
 
-You can still use struct literals when builders are enabled. Choose a builder when
-setting fields by name or constructing nested requests helps your code, and use a
-literal when you want to show the whole value in one place. If you don't need builders,
-leave `--enable-builders` off to avoid the `bon` dependency.
+Even with `--enable-builders` turned on, plain struct literals still work everywhere.
+Reach for a builder when setting fields by name or flattening nested request structs
+makes your code clearer, and use a struct literal when you'd rather see every field in
+one place. If you don't plan to use builders, leave `--enable-builders` off to avoid
+adding the `bon` dependency.
 
-[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.104/anyhow/type.Result.html
-[rustdoc-bon-attr]: https://docs.rs/bon/3.10.2/bon/attr.bon.html
-[rustdoc-bon-builder]: https://docs.rs/bon/3.10.2/bon/derive.Builder.html
+[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.105/anyhow/type.Result.html
+[rustdoc-bon]: https://docs.rs/bon/3.11.0/bon/
+[rustdoc-bon-attr]: https://docs.rs/bon/3.11.0/bon/attr.bon.html
+[rustdoc-bon-builder]: https://docs.rs/bon/3.11.0/bon/derive.Builder.html
 [rustdoc-f64]: https://doc.rust-lang.org/std/primitive.f64.html
 [rustdoc-option]: https://doc.rust-lang.org/std/option/enum.Option.html
 [rustdoc-result]: https://doc.rust-lang.org/std/result/enum.Result.html
-[rustdoc-uuid]: https://docs.rs/uuid/1.27.0/uuid/struct.Uuid.html
+[rustdoc-uuid]: https://docs.rs/uuid/1.30.0/uuid/struct.Uuid.html
 [rustdoc-validate]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html
 [rustdoc-validate-method]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html#tymethod.validate

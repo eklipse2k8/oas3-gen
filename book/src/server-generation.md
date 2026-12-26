@@ -1,21 +1,21 @@
 # Server Generation
 
-Server generation creates an Axum router, a service trait, and request and response
-types. You implement the trait to handle each operation. We'll start with one petstore
-operation, then follow a request through credential extraction, body decoding, and
-response handling.
+Server generation writes an Axum router, a service trait, and the request and response
+types for your API. Your job is to implement that trait for your application state and
+hand it to the generated router. In this chapter, we'll start with a single petstore
+endpoint and then follow a request through credentials, parameters, request bodies,
+responses, and Server-Sent Events.
 
-The commands run from a checkout of this repository and use the petstore fixture,
-`fixtures/petstore.json` . If you installed the tool, replace `cargo run --` with
-`oas3-gen` and supply the path to your OpenAPI document. Rust excerpts assume you've
-imported the generated types. They show the relevant part of a service, not a complete
-application with a listening socket and runtime.
+The commands below run from a checkout of this repository using `fixtures/petstore.json`.
+If you installed `oas3-gen`, replace `cargo run --` with `oas3-gen` and pass your own
+OpenAPI document. Rust excerpts assume the generated types are in scope and focus on
+the handler or service logic rather than a full `main()` function and TCP listener.
 
 - [Generating a Server Module](#generating-a-server-module)
 - [Implementing the Service Trait](#implementing-the-service-trait)
 - [Connecting the Router](#connecting-the-router)
 - [Receiving Credentials](#receiving-credentials)
-- [Receiving Cookie Parameters](#receiving-cookie-parameters)
+- [Receiving Request Parameters](#receiving-request-parameters)
 - [Receiving Request Bodies](#receiving-request-bodies)
 - [Returning Responses](#returning-responses)
 - [Streaming Server-Sent Events](#streaming-server-sent-events)
@@ -23,8 +23,9 @@ application with a listening socket and runtime.
 
 ## Generating a Server Module
 
-The `server-mod` mode creates a directory containing the types, server trait, and
-router. Let's generate the petstore's `listPets` operation:
+The `server-mod` mode writes the types, service trait, and Axum router into a directory.
+To keep our first example small, let's generate only the petstore's `listPets`
+operation:
 
 ```bash
 cargo run -- generate server-mod \
@@ -32,9 +33,9 @@ cargo run -- generate server-mod \
   --only list_pets
 ```
 
-The `--only` flag takes the normalized operation ID, `list_pets` , and keeps this
-example to one operation. Omit it to generate all the document's operations. The output
-directory contains:
+The `--only` flag takes normalized `snake_case` operation IDs (`list_pets` here). Drop
+`--only` when you're ready to generate every operation in the specification. The output
+directory holds three files:
 
 ```text
 src/api/
@@ -43,15 +44,14 @@ src/api/
 └── server.rs
 ```
 
-The `mod.rs` file declares the modules and re-exports their items. Add `mod api;` to
-your crate root to include this directory, and add the dependencies referenced by the
-generated code to your manifest. [Dependencies](./generation-options.md#dependencies)
-lists them.
+`mod.rs` declares `types` and `server` and re-exports their items. Add `mod api;` to
+your crate root and declare the dependencies used by the generated code in your
+`Cargo.toml` (see [Dependencies](./generation-options.md#dependencies)).
 
 ### Generating a Separate Crate
 
-You can also generate the server as its own crate by adding `--workspace` and choosing a
-crate directory as the output path:
+If you'd prefer the generated server to live in its own crate with a managed manifest,
+add `--workspace` and pass a crate directory to `-o`:
 
 ```bash
 cargo run -- generate server-mod \
@@ -59,7 +59,7 @@ cargo run -- generate server-mod \
   --workspace
 ```
 
-The generator creates a `Cargo.toml` and uses `src/lib.rs` as the library root:
+That creates a library crate with `Cargo.toml` and `src/lib.rs`:
 
 ```text
 petstore-server/
@@ -70,10 +70,9 @@ petstore-server/
     └── server.rs
 ```
 
-The manifest's dependencies follow what the generated server uses. In place of a
-client's `reqwest`, `reqwest_cookie_store`, and `serde_html_form`, it declares the Axum
-crates for the router and extractors. The petstore server also declares `futures`
-because it streams Server-Sent Events:
+The generated manifest lists only the crates the server source references. Instead of a
+client's `reqwest`, `reqwest_cookie_store`, and `serde_html_form`, a server crate pulls
+in Axum and its extractors, plus `futures` when any operation streams Server-Sent Events:
 
 ```toml
 axum = { version = "0.8.5", features = ["multipart"] }
@@ -81,16 +80,17 @@ axum-extra = { version = "0.12", features = ["cookie", "query"] }
 futures = "0.3"
 ```
 
-[Dependencies](./generation-options.md#dependencies) explains when the generator declares
-each crate. The generator rewrites `Cargo.toml` on every run, so keep your service
-implementation in a separate crate that depends on this one.
+See [Dependencies](./generation-options.md#dependencies) for the complete dependency
+table. Because `oas3-gen` rewrites `Cargo.toml` on every run, implement your service in
+a separate crate that depends on the generated crate.
 [Generating a Separate Crate](./client-generation.md#generating-a-separate-crate) in
-the client chapter shows a complete manifest and how to add the crate to a workspace.
+the client chapter shows a full manifest and how to wire the crate into a Cargo
+workspace.
 
 ## Implementing the Service Trait
 
-The generated `ApiServer` trait has one method per selected operation. For our filtered
-petstore, it contains `list_pets()` :
+The generated `ApiServer` trait has one method for each selected operation. For our
+single-operation module, `server.rs` defines `list_pets()`:
 
 ```rust
 pub trait ApiServer: Send + Sync {
@@ -113,12 +113,14 @@ pub trait ApiServer: Send + Sync {
 }
 ```
 
-The method returns a [`std::future::Future`][rustdoc-future] whose output is an
-[`anyhow::Result`][rustdoc-anyhow-result] . Your async implementation receives a request
-struct and returns a response enum. The `200` response of `listPets` declares three
-headers, `x-next` , `X-Total-Count` , and `X-Request-Id` , so the success payload pairs
-the `Pets` body with a struct named after those headers. For example, this service
-returns an empty page of pets with a total count of zero and no next-page link:
+Each trait method returns a [`Future`][rustdoc-future] whose output is
+[`anyhow::Result`][rustdoc-anyhow-result] wrapping `ApiResponse`, so you can implement
+it with `async fn`. Here, `listPets` declares three headers (`x-next`, `X-Total-Count`,
+and `X-Request-Id`) on its `200` response, so the success payload pairs `Pets` with a
+generated header struct inside `WithHeaders`.
+
+Let's implement `ApiServer` for a `PetService` struct that returns an empty page of
+pets with a total count of zero:
 
 ```rust
 #[derive(Clone)]
@@ -143,33 +145,33 @@ impl ApiServer for PetService {
 }
 ```
 
-The outer `Ok` is the method's successful
-[`Result`][rustdoc-result]. The inner `ApiResponse::Ok` selects HTTP status `200`. `WithHeaders` holds the response headers and body together; [Response Headers](./http.md#response-headers)
-explains how the generator names the header struct. Replace the empty
-[`Vec`][rustdoc-vec] with the pets your service retrieves.
+Notice the two layers of `Ok`: the outer `Ok` satisfies the [`Result`][rustdoc-result],
+while the inner `ApiResponse::Ok` picks HTTP status `200`. `WithHeaders` keeps the
+headers and body together; [Response Headers](./http.md#response-headers) explains how
+header structs are named. In a real application, you'd replace the empty
+[`Vec`][rustdoc-vec] with pets queried from your database.
 
-The service must implement [`Send`][rustdoc-send] , [`Sync`][rustdoc-sync] , and
-[`Clone`][rustdoc-clone] to work with the router. This example has no state and derives
-`Clone` . When you add state, decide which values each clone should own and which it
-should share.
+Your service type must implement [`Send`][rustdoc-send], [`Sync`][rustdoc-sync], and
+[`Clone`][rustdoc-clone] because Axum clones the router's state for incoming requests.
+When you add state such as a database pool or shared configuration, choose which fields
+are cheaply cloned (or wrapped in `Arc`) versus owned per clone.
 
-The generated handlers don't call `validate()` on a request. To check incoming values
-against the document's constraints, call it in your service method with
-[`validator::Validate`][rustdoc-validate] in scope. A trait method for an operation
-marked `deprecated: true` has no `#[deprecated]` attribute.
+One detail to note for operations marked `deprecated: true`: unlike client methods,
+generated server trait methods don't carry `#[deprecated]`, so implementing the full
+trait won't trigger warnings in your server crate.
 
 ## Connecting the Router
 
-Pass your service to the generated `router()` function:
+Once you have a service implementation, pass it to the generated `router()` function to
+get an [`axum::Router`][rustdoc-axum-router]:
 
 ```rust
 let app = api::router(PetService);
 ```
 
-Here, `api` is the module generated above, and `app` is an
-[`axum::Router`][rustdoc-axum-router] you can use in your Axum application. For the
-selected petstore operation, the generated function connects the route and stores your
-service as router state:
+Here, `api` is the module we generated earlier. For our filtered petstore, `router()`
+registers the `/pets` route and attaches your service as router state (the excerpt
+omits imports and the generated handler function):
 
 ```rust
 pub fn router<S>(service: S) -> Router
@@ -182,30 +184,26 @@ where
 }
 ```
 
-This is an excerpt from `server.rs` ; it omits the generated handler and imports. The
-handler extracts the credentials, query parameters, and headers, assembles a
-`ListPetsRequest` , and calls your `list_pets()` method. Credential extraction is
-described in [Receiving Credentials](#receiving-credentials) .
+When a `GET /pets` request arrives, the generated `list_pets` handler runs Axum
+extractors to pull out credentials, query parameters, and headers, builds a
+`ListPetsRequest`, calls your `PetService::list_pets()`, and turns your `ApiResponse`
+back into an HTTP response. You can serve `app` directly with Axum or merge it with
+other routes and middleware layers.
 
-The handler reads query parameters with
-[`axum_extra::extract::Query`][rustdoc-axum-extra-query] , which collects a repeated
-name, such as `tags=calm&tags=shy` , into an array. With `--workspace` , the generated
-manifest enables axum-extra's `query` feature. With module output, enable it in your own
-`axum-extra` dependency.
-
-The sections below use other petstore operations. To follow those examples, generate the
-full module by running the command above without `--only` .
+The remaining sections use other operations from `fixtures/petstore.json`. To follow
+along with them, rerun the generation command without `--only`.
 
 ## Receiving Credentials
 
-For an operation that accepts API keys or bearer tokens, the generated request has a
-`credentials` field. Axum extracts its value before calling your service. The
-[shared security rules](./http.md#security-schemes) explain how the document declares
-schemes and combines requirements.
+When an operation accepts API keys or bearer tokens, its request struct includes a
+`credentials` field that Axum extracts before calling your service. See
+[Security Schemes](./http.md#security-schemes) for how schemes and security
+requirements work in OpenAPI.
 
-The petstore's top-level `security` requires a header key named `ApiKeyAuth` , and its
-staff key operations use the other combinations. To examine their credentials, generate
-those operations into a separate module:
+In the petstore, top-level `security` requires a header key named `ApiKeyAuth`, while
+the `/staff/keys` operations exercise the other authentication combinations. Let's
+generate those six operations into their own module so we can inspect their credential
+structs:
 
 ```bash
 cargo run -- generate server-mod \
@@ -214,9 +212,10 @@ cargo run -- generate server-mod \
   --enable-builders
 ```
 
-The examples in this section use types from that module. The `listApiKeys` operation
-inherits the top-level requirement. Its credentials and request structs include these
-fields; the request excerpt omits its attributes:
+The examples in this section come from `src/staff/`. Because `listApiKeys` inherits the
+top-level `ApiKeyAuth` requirement, its credentials struct holds a required
+[`SecretString`][rustdoc-secret-string] (the request struct excerpt omits its derives
+and attributes):
 
 ```rust
 /// Credentials an operation accepts, read from the request before the operation runs.
@@ -234,10 +233,10 @@ pub struct ListApiKeysRequest {
 }
 ```
 
-A key required by every alternative uses [`SecretString`][rustdoc-secret-string] . A key
-that can be omitted uses [`Option<SecretString>`][rustdoc-option] . For example,
-`createApiKey` accepts either a query key or a session cookie, so its credentials struct
-has two optional fields:
+A credential field is `SecretString` when *every* security alternative requires it, and
+[`Option<SecretString>`][rustdoc-option] when at least one alternative lets callers
+omit it. For instance, `createApiKey` accepts *either* a query key *or* a session
+cookie, so both fields on its credentials struct are optional:
 
 ```rust
 /// Credentials an operation accepts, read from the request before the operation runs.
@@ -250,65 +249,66 @@ pub struct QueryKeyAndSessionCookieCredentials {
 }
 ```
 
-The extractor requires at least one of these optional fields to be present. To allow a
-request without credentials, the operation must list an empty alternative. The
-`listPets` operation from the start of this chapter declares `[{}, {"ApiKeyAuth": []}]`
-, so its credentials hold an `Option<SecretString>` , and a request without a key still
-reaches your service.
+Even though both fields are `Option`, the extractor still insists that at least one of
+them is present. For an endpoint to allow anonymous requests, the operation must
+include an empty security alternative (`{}`), as `listPets` does with
+`[{}, {"ApiKeyAuth": []}]`. On `listPets`, `api_key_auth` is `Option<SecretString>`,
+and requests without a key still reach your method.
 
 ### Extracting Credentials
 
 Each credentials struct implements Axum's
-[`FromRequestParts`][rustdoc-axum-from-request-parts] . An extractor reads header,
-query, or cookie values before the handler reads the other parameters or the body.
+[`FromRequestParts`][rustdoc-axum-from-request-parts], so Axum extracts headers, query
+keys, and cookies before touching the request body or calling your handler.
 
-Cookie keys are parsed from the `Cookie` header with axum-extra's cookie support. With
-module output, enable the `cookie` feature of your `axum-extra` dependency. A cookie key
-is percent-decoded like a cookie parameter, so a value sent as `abc%2Bdef` reaches your
-service as `abc+def` . A value that isn't valid percent-encoded UTF-8, such as `abc%ff`
-, counts as missing.
+Each credential transport has its own parsing rules:
 
-A bearer token comes from the `Authorization` header. The extractor accepts the `Bearer`
-prefix in any case and stores the token that follows it. An `Authorization` header with
-a different scheme, such as `Basic` , doesn't supply a bearer token. An `apiKey` scheme
-named `Authorization` reads the whole header value instead, so when an operation accepts
-both kinds, one header can fill both fields. For `listAuditEvents` , a request with
-`Authorization: Bearer t1` sets `bearer_auth` to `t1` and `token_auth` to `Bearer t1` .
+- Cookie keys are read from the `Cookie` header using `axum-extra`'s cookie support (in
+  module output, enable the `cookie` feature on `axum-extra`). Values are
+  percent-decoded, so `abc%2Bdef` arrives as `abc+def`, while invalid percent-encoded
+  UTF-8 such as `abc%ff` is treated as missing.
+- Bearer tokens come from the `Authorization` header. The extractor matches the
+  `Bearer` prefix case-insensitively and stores only the token that follows it. Other
+  schemes, such as `Basic`, don't populate a bearer token field.
+- An `apiKey` scheme named `Authorization` reads the entire header value. If an
+  operation accepts both a bearer scheme and such an `apiKey` scheme (as
+  `listAuditEvents` does), a header of `Authorization: Bearer t1` populates
+  `bearer_auth` with `t1` and `token_auth` with `Bearer t1`.
 
-When a required key is missing, or the supplied keys don't complete any accepted
-alternative, Axum returns a plain-text `401` without reading the body or calling your
-service. For the required header key of `listApiKeys` , the response message is:
+When a required key is missing, or the supplied credentials don't satisfy any declared
+alternative, the extractor rejects the request immediately with a plain-text `401`
+response, without reading the body or running your service. For `listApiKeys`, a
+missing header produces:
 
 ```text
 missing API key in the `X-Api-Key` header
 ```
 
-The `revokeApiKey` operation accepts a bearer token or the header key, so its
-`ApiKeyAuthAndBearerAuthCredentials` struct has two optional fields. A request that
-supplies neither receives this message:
+For `revokeApiKey`, which accepts either a bearer token or the header key, sending
+neither produces:
 
 ```text
 missing credentials for `ApiKeyAuth` or `BearerAuth`
 ```
 
-This response comes from the extractor, so it doesn't use the JSON error schema that
-your operation might declare for `401` . The
-[client chapter](./client-generation.md#rejections-from-a-generated-server) explains how
-that affects response decoding.
+Notice that these extractor rejections are always plain text, even if the operation
+declares a JSON error schema for `401`. See
+[Rejections from a Generated Server](./client-generation.md#rejections-from-a-generated-server)
+for how a generated client reports them.
 
-If a requirement includes a scheme the generator doesn't support, such as HTTP basic
-authentication, it can't perform the complete presence check. All credential fields for
-that operation become optional. For example, `replaceApiKey` accepts `BasicAuth` or
-`ApiKeyAuth` , so a request without the header key still reaches your service. Your
-application must enforce those requirements; see [Requirements](./http.md#requirements)
-.
+What if an operation includes a security scheme that `oas3-gen` doesn't generate
+credentials for, such as HTTP Basic authentication or OAuth 2.0? Because the extractor
+can't verify the complete requirement, every generated credential field for that
+operation becomes optional. For example, `replaceApiKey` accepts `BasicAuth` or
+`ApiKeyAuth`, so requests without `X-Api-Key` still reach your method, and your
+application must enforce the full authorization rule itself (see
+[Requirements](./http.md#requirements)).
 
 ### Reading and Checking Keys
 
-The extractor checks for required credentials. Your service checks whether the supplied
-values are valid and authorize the request. Inside the `list_api_keys()` implementation,
-bring the [`secrecy::ExposeSecret`][rustdoc-expose-secret] trait into scope and read the
-header key like this:
+The generated extractor only checks that credentials are *present*; verifying that a
+key is valid and authorized belongs in your service method. Inside `list_api_keys()`,
+bring [`secrecy::ExposeSecret`][rustdoc-expose-secret] into scope to read the key:
 
 ```rust
 use secrecy::ExposeSecret;
@@ -316,8 +316,7 @@ use secrecy::ExposeSecret;
 let key: &str = request.credentials.api_key_auth.expose_secret();
 ```
 
-Use `key` in your authorization check. If the key isn't recognized, you can return the
-operation's declared `401` response from that method:
+If your authorization check fails, return the operation's declared `401` response:
 
 ```rust
 return Ok(ApiResponse::Unauthorized(Error {
@@ -326,30 +325,33 @@ return Ok(ApiResponse::Unauthorized(Error {
 }));
 ```
 
-Here, `Error` is the petstore's generated error type. The handler serializes it as JSON,
-so a generated client can decode it as `ApiResponse::Unauthorized` .
+Because this response comes from your service method rather than the extractor, the
+handler serializes `Error` as JSON, and a generated client decodes it into
+`ApiResponse::Unauthorized`.
 
-Credentials structs don't derive
-[`PartialEq`][rustdoc-partial-eq] because [`SecretString`][rustdoc-secret-string] doesn't implement it. Access a value through `expose_secret()` when you need to check it. The secret type's debug output hides its value, but the exposed [`&str`][rustdoc-str] is ordinary text. See [Keeping Keys Out of Logs](./http.md#keeping-keys-out-of-logs)
-.
+Credentials structs don't derive [`PartialEq`][rustdoc-partial-eq] because
+`SecretString` intentionally omits it. Call `expose_secret()` when you need to compare
+keys, and remember that the returned [`&str`][rustdoc-str] is plain text rather than a
+redacted secret, so keep it out of logs and error messages (see
+[Keeping Keys Out of Logs](./http.md#keeping-keys-out-of-logs)).
 
 ### Shared Types and Field Names
 
-Operations with the same security requirements share a credentials struct, including
-when they list alternatives in a different order. Names come from the schemes, such as
-`ApiKeyAuthCredentials` or `QueryKeyAndSessionCookieCredentials` . A name that's already
-in use gets a numeric suffix. In the staff module, `replaceApiKey` , whose header key is
-optional, gets `ApiKeyAuthCredentials2` .
+Operations that share identical security requirements reuse the same credentials
+struct, even if their alternatives appear in a different order. Names are built from
+the scheme names, such as `ApiKeyAuthCredentials` or
+`QueryKeyAndSessionCookieCredentials`, with a numeric suffix added when two different
+combinations would produce the same name. In our `src/staff/` module, `replaceApiKey`
+needs an optional `ApiKeyAuth`, so it gets `ApiKeyAuthCredentials2`.
 
-The request's `credentials` field also gets a suffix when that name conflicts with an
-operation parameter. For example, it can become `credentials_2` . Use the generated
-field name when reading the keys in your implementation.
+Similarly, if an operation already has a parameter named `credentials`, the request
+struct's security field receives a suffix such as `credentials_2`.
 
 ### Constructing Requests in Tests
 
-When builders are enabled, a server request builder accepts the whole credentials
-struct. For example, a test can construct a `ListApiKeysRequest` without going through
-HTTP extraction:
+With `--enable-builders`, server request builders accept the whole credentials struct
+through a `credentials()` setter. That lets unit tests construct a `ListApiKeysRequest`
+and call your service method directly without spinning up an HTTP server:
 
 ```rust
 let credentials = ApiKeyAuthCredentials {
@@ -361,122 +363,154 @@ let request = ListApiKeysRequest::builder()
     .build()?;
 ```
 
-The builder assembles the query parameters and runs the request's generated validation.
-It doesn't check whether the key is authorized. Calling a service method with a
-constructed request also bypasses Axum's credential extractor, so use HTTP requests when
-testing extraction and rejection behavior.
+Calling `build()` assembles the query struct and runs generated field validation, but
+it doesn't authorize the key or run Axum's `FromRequestParts` extractor. To test
+missing-credential `401` rejections, send real HTTP requests through your `router()`.
 
-## Receiving Cookie Parameters
+## Receiving Request Parameters
 
-An operation's cookie parameters arrive in the request's `cookie` field. The handler
-parses them from the `Cookie` header and percent-decodes each value before calling your
-service. A value that isn't valid percent-encoded UTF-8 counts as missing. An array
-cookie with no items, sent as `name=` , arrives as an empty list. An array of strings
-keeps each item's text as sent. Arrays of other types, such as numbers and enums, ignore
-empty items and the whitespace around each one. The petstore's
-`getPetCard` operation declares two optional cookies, so your `get_pet_card()` method
-reads `request.cookie.card_theme` and `request.cookie.recently_viewed` .
+Each operation's path, query, header, and cookie parameters arrive inside nested fields
+on its request struct (`request.path`, `request.query`, `request.header`, and
+`request.cookie`). The generated Axum handler extracts all of them before calling your
+method:
 
-A missing required cookie or a value that doesn't parse as its type produces status
-`400` with a plain-text reason. The handler doesn't call your method. The `conversation`
-cookie that `listAssistantEvents` requires produces the first message when it's missing,
-and a `cardTheme` outside its enum produces the second:
+- Path parameters are extracted with Axum's `Path` extractor.
+- Query parameters are extracted with
+  [`axum_extra::extract::Query`][rustdoc-axum-extra-query], which collects repeated
+  keys like `tags=calm&tags=shy` into a `Vec`. With `--workspace`, the generated
+  manifest enables `axum-extra`'s `query` feature; with module output, enable `query`
+  in your own `Cargo.toml`.
+- Header parameters are read from the request headers into `request.header`.
+
+One important distinction from generated clients: the generated server handlers do
+*not* automatically call `validate()` on incoming requests. If you want to enforce
+length, range, pattern, or `multipleOf` constraints from your OpenAPI schemas, bring
+[`validator::Validate`][rustdoc-validate] into scope and call `request.validate()` at
+the start of your service method, then return whichever error response your API
+contract specifies.
+
+### Receiving Cookie Parameters
+
+Operation cookie parameters arrive in `request.cookie`. The generated handler parses
+them from the `Cookie` header and percent-decodes every value before calling your
+service (in module output, enable the `cookie` feature on `axum-extra`).
+
+For example, the petstore's `getPetCard` operation declares two optional cookies, so
+your `get_pet_card()` method reads `request.cookie.card_theme` and
+`request.cookie.recently_viewed`. A few parsing rules apply to cookie values:
+
+- A value that isn't valid percent-encoded UTF-8, such as `abc%ff`, is treated as
+  missing.
+- An array cookie with no items (`name=`) becomes an empty `Vec`.
+- An array of strings preserves each item's text exactly as sent. Arrays of other
+  types, such as numbers or enums, ignore empty items and trim whitespace around each
+  item.
+
+If a required cookie is missing or a cookie value fails to parse into its target type,
+the handler replies with status `400` and a plain-text message without calling your
+service. Missing the required `conversation` cookie on `listAssistantEvents` produces
+the first message below, and passing an unknown `cardTheme` produces the second:
 
 ```text
 Bad request: missing required cookie `conversation`
 Bad request: invalid value for cookie `cardTheme`
 ```
 
-With module output, enable the `cookie` feature of your `axum-extra` dependency.
-
 ## Receiving Request Bodies
 
-When an operation declares a request body, the generated request struct has a `body`
-field, and the handler fills it before calling your service. The field's type follows
-the media type the operation declares:
+When an operation declares a request body, the generated handler decodes it into
+`request.body` before calling your method. The field's Rust type follows the declared
+media type:
 
 | Declared media type | `body` field |
 |---|---|
 | `application/json`, or a `+json` type such as `application/merge-patch+json` | The generated body type, decoded from JSON |
-| `application/x-www-form-urlencoded` | The generated body type, decoded from the form |
-| `text/*`, such as `text/plain` | A [`String`][rustdoc-string] |
-| A binary type, such as `image/png` | A [`Vec<u8>`][rustdoc-vec] |
+| `application/x-www-form-urlencoded` | The generated body type, decoded from form data |
+| `text/*`, such as `text/plain` | [`String`][rustdoc-string] |
+| A binary type, such as `image/png` | [`Vec<u8>`][rustdoc-vec] |
 | `multipart/form-data` | The generated body type; see [Receiving Multipart Bodies](#receiving-multipart-bodies) |
 
-For example, `setPetNotes` declares a `text/plain` body, so the notes arrive as a
-`String` in the `body` field of `SetPetNotesRequest` . `replacePetPhoto` declares an
-`image/png` body, so its photo arrives as bytes. When a text or binary body is optional,
-the field is an [`Option`][rustdoc-option] , and a request with an empty body gives you
-`None` . An optional form body, such as the one `unsubscribeNewsletter` declares, is
-`None` when the request has no `Content-Type` .
+For example, `setPetNotes` accepts `text/plain`, so `SetPetNotesRequest.body` is a
+`String`, while `replacePetPhoto` accepts `image/png` and gives you a `Vec<u8>`. When a
+text or binary body is optional, `body` is an [`Option`][rustdoc-option] and an empty
+request body arrives as `None`. An optional form body (such as `unsubscribeNewsletter`)
+becomes `None` when the request carries no `Content-Type` header.
 
-A JSON or form body that can't be decoded never reaches your method. If the body isn't
-valid JSON, doesn't match the body type, or arrives with another `Content-Type` , the
-handler responds with status `400` and a plain-text reason that starts with
-`Bad request: ` , followed by Axum's description of the problem. A form body that
-doesn't match its type is answered the same way.
+If a JSON or form body is malformed, doesn't match the expected type, or arrives with
+an unexpected `Content-Type`, the handler rejects the request before your method runs,
+returning status `400` with a plain-text body starting with `Bad request: ` followed by
+Axum's rejection message.
 
 ### Receiving Multipart Bodies
 
-When an operation's request body uses `multipart/form-data` , the generated handler
-reads the parts back into the body struct before calling your service.
-[Multipart Form Bodies](./http.md#multipart-form-bodies) describes which part each
-property becomes.
+For `multipart/form-data` operations, the generated handler uses Axum's
+[`Multipart`][rustdoc-axum-multipart] extractor to read each incoming part back into
+your body struct. This requires Axum 0.8.5 or later with the `multipart` feature
+(declared for you under `--workspace`; add it to your own `axum` dependency for module
+output). See [Multipart Form Bodies](./http.md#multipart-form-bodies) for the full
+mapping between schema properties and multipart parts.
 
-The generated server extracts the body with Axum's
-[`Multipart`][rustdoc-axum-multipart] extractor, which needs Axum 0.8.5 or later with the `multipart` feature. With `--workspace`, the generated manifest declares both. With module output, add the feature to your own `axum` dependency. Each handler contains a function that reads the parts. Text parts are converted by the rules in [Choosing the Part for Each Property](./http.md#choosing-the-part-for-each-property)
-and collected into a JSON object. The function then deserializes the struct from that
-object in one step, so renamed fields, defaults, and `#[serde_as]` adapters behave as
-they do for JSON bodies. File parts skip that step: their bytes are assigned to the
-struct afterward.
+Inside each multipart handler, a generated helper reads the parts in two stages. Text
+parts are converted according to
+[Choosing the Part for Each Property](./http.md#choosing-the-part-for-each-property)
+and assembled into a JSON object, which is then deserialized into the body struct in
+one pass. Because of that, `#[serde(rename)]`, defaults, and `#[serde_as]` adapters work
+the same way they do for JSON requests. Binary file parts bypass JSON altogether and have
+their raw bytes assigned directly onto the struct afterward.
 
-A missing required scalar part or a part whose text doesn't match its type produces
-status `400` before your service runs. For example, a `count` part in the petstore's
-`submitIntakeForm` body containing `three` produces ``Bad request: invalid multipart
-part `count` : expected ident at line 1 column 2``. Arrays have different rules because
-an empty array sends no parts. A missing required array becomes an empty array. An
-optional array becomes `None` whether the sender omitted it or supplied an empty array.
-Null array items are dropped.
+If a required scalar part is missing or fails to parse, the handler responds with `400`
+before calling your method. Sending `three` for `submitIntakeForm`'s integer `count`
+part produces:
 
-When the multipart body itself is optional, as in the petstore's `uploadMedia`
-operation, the request's `body` field is an [`Option`][rustdoc-option] . A request
-without a `Content-Type` header has no body, and your service receives `None` . A
-request that sends a body with another `Content-Type` , such as `application/json` ,
-receives `400` with the reason `` Bad request: the body must be `multipart/form-data`
-``.
+```text
+Bad request: invalid multipart part `count`: expected ident at line 1 column 2
+```
 
-Axum limits request bodies to 2 MB by default. A larger upload fails while the parts are
-read, and the handler answers `400` . To accept larger files, add
-[`DefaultBodyLimit`][rustdoc-axum-default-body-limit] as a layer on the router.
+Arrays behave slightly differently because an empty array sends no parts on the wire: a
+missing required array becomes an empty `Vec`, an optional array becomes `None` whether
+omitted or empty, and `null` array items are dropped.
+
+When the multipart body itself is optional (as in `uploadMedia`), `request.body` is an
+`Option`. A request with no `Content-Type` header gives your service `None`, while a
+request with another `Content-Type` such as `application/json` receives `400` with:
+
+```text
+Bad request: the body must be `multipart/form-data`
+```
+
+Keep Axum's default 2 MB request body limit in mind when accepting file uploads. Any
+upload above the limit fails while reading parts and returns `400`. To raise or disable
+the limit, add [`DefaultBodyLimit`][rustdoc-axum-default-body-limit] as a layer on your
+router.
 
 ## Returning Responses
 
-Your method returns the same response shapes described in
-[Responses](./http.md#responses) . The generated handler converts an `ApiResponse`
-variant into an HTTP status, body, and any declared headers. A [`()`][rustdoc-unit] or
-`None` body produces a response without a body. `Other(status, body)` , when present,
-carries a raw byte body and its status.
+Your service methods return the same `ApiResponse` shapes described in
+[Responses](./http.md#responses). The generated handler translates each variant into an
+HTTP status code, serialized body, and any declared headers. A [`()`][rustdoc-unit] or
+`None` body sends an empty response body, while `Other(status, body)` (when generated)
+sends the given status with a raw byte payload.
 
-The handler sends each body in the media type that its status declares, so you return
-Rust values and the handler chooses the encoding:
+You return typed Rust values, and the handler chooses the wire encoding from the media
+type declared for that status:
 
-| Declared media type | Sent as |
+| Declared media type | How the handler sends it |
 |---|---|
-| `application/json` | JSON, serialized with [`axum::Json`][rustdoc-axum-json] |
-| A `+json` type, such as `application/problem+json` | JSON, labelled with the declared `Content-Type` |
-| `text/*`, such as `text/plain` | Text, labelled with the declared `Content-Type`, when the body is a string, byte vector, number, boolean, value enum, or named string schema. Any other body is sent as JSON, labelled with the declared text type when the status declares no JSON type |
-| A binary type, such as `image/png` or `application/octet-stream` | The raw bytes, labelled with the declared `Content-Type` and no `charset`, when the body is `Vec<u8>` or a string. Any other body is sent as JSON |
-| `text/event-stream` | A stream of events; see [Streaming Server-Sent Events](#streaming-server-sent-events) |
+| `application/json` | JSON via [`axum::Json`][rustdoc-axum-json] |
+| A `+json` type, such as `application/problem+json` | JSON labelled with the declared `Content-Type` |
+| `text/*`, such as `text/plain` | Text labelled with the declared `Content-Type` when the body is a string, byte vector, number, boolean, value enum, or named string schema; any other body is sent as JSON (labelled with the declared text type when the status declares no JSON type) |
+| A binary type, such as `image/png` or `application/octet-stream` | Raw bytes with the declared `Content-Type` and no `charset` when the body is `Vec<u8>` or a string; any other body is sent as JSON |
+| `text/event-stream` | Server-Sent Events; see [Streaming Server-Sent Events](#streaming-server-sent-events) |
 
-A wildcard such as `image/*` or `text/*` names a range of types, so the handler labels
-the body with a concrete one instead: `application/octet-stream` for binary and
-`text/plain` for text. A `*/*` declares a JSON body, which is sent as `application/json`
-. The handler sends Rust strings as UTF-8, so a `charset` other than UTF-8 is replaced
-with `utf-8` . A binary label carries no `charset` .
+When a status declares a wildcard media type, the handler substitutes a concrete
+`Content-Type`: `application/octet-stream` for binary wildcards like `image/*`,
+`text/plain` for `text/*`, and `application/json` for `*/*`. Because Rust strings are
+UTF-8, any non-UTF-8 `charset` is replaced with `utf-8`, and binary responses carry no
+`charset`.
 
-The petstore's `updatePet` operation declares a `Pet` as `application/json` for `200` ,
-and a `Problem` as `application/problem+json` for `404` and `422` . When the pet doesn't
-exist, your `update_pet()` method can return:
+Let's see how this looks in practice. The petstore's `updatePet` operation declares
+`application/json` for `200` (`Pet`) and `application/problem+json` for `404` and `422`
+(`Problem`). When a pet isn't found, your `update_pet()` method returns:
 
 ```rust
 return Ok(ApiResponse::NotFound(Problem {
@@ -486,51 +520,45 @@ return Ok(ApiResponse::NotFound(Problem {
 }));
 ```
 
-The handler serializes the `Problem` as JSON and sends it with
-`Content-Type: application/problem+json` . Likewise, `getPetCard` returns a `String`
-that's sent as `text/plain` , and `getPetPhoto` returns a [`Vec<u8>`][rustdoc-vec]
-that's sent as `image/png` .
+The handler serializes `Problem` as JSON and attaches
+`Content-Type: application/problem+json`. In the same way, returning a `String` from
+`get_pet_card()` sends `text/plain`, and returning a `Vec<u8>` from `get_pet_photo()`
+sends `image/png`.
 
-You can also return a status that the operation doesn't declare, such as
-`ApiResponse::Conflict` from `update_pet()` . The handler then uses the first media type
-the operation declares for the same payload: `application/json` for a `Pet` and
-`application/problem+json` for a `Problem` . A payload that combines several body types
-into a union, such as `ErrorOrProblem` for `showPetById` , sends each member under the
-media type it was declared with: `Error` as `application/json` and `Problem` as
-`application/problem+json` . A status that offers both JSON and `text/event-stream`
-works the same way, sending its stream member as events.
+You can even return a status variant that the operation didn't explicitly declare, such
+as `ApiResponse::Conflict` from `update_pet()`. In that case, the handler picks the
+first media type the operation declares for that payload (`application/json` for `Pet`,
+`application/problem+json` for `Problem`). When a payload combines multiple types in a
+union (such as `ErrorOrProblem` on `showPetById`), each variant is serialized under its
+own declared media type (`Error` as `application/json`, `Problem` as
+`application/problem+json`). A status that allows both JSON and `text/event-stream`
+works the same way, streaming its event-stream variant as SSE.
 
-Use a declared response variant when the result is part of your API's contract, such as
-an authorization failure. Returning `Err` from the service method causes the handler to
-send status `500` . A response header value that can't be represented as an HTTP header
-also produces `500` .
+Use an `ApiResponse` variant whenever a failure is part of your API contract, such as a
+`401` or `404`. Returning `Err(...)` from your trait method tells the handler to reply
+with status `500`, as does returning a response header value that can't be formatted as
+a valid HTTP header.
 
-Some requests never reach your method. The handler answers these itself, with a
-plain-text reason instead of a body from the document's error schemas:
+Remember that several invalid-request cases are caught by the generated handler before
+your service runs, always replying with a plain-text reason rather than your JSON error
+schemas:
 
-- A missing or malformed required request header, a JSON or form body that
-  doesn't match its type, and a `multipart/form-data` body that the handler
-  can't read all produce `400`. The reason starts with `Bad request: `. See
-  [Receiving Request Bodies](#receiving-request-bodies) and
-  [Receiving Multipart Bodies](#receiving-multipart-bodies).
-- A path or query value that doesn't match its type also produces `400`, from
-  the Axum extractor that reads it.
-- A missing required cookie parameter, or a cookie value that doesn't parse as
-  its type, produces `400`. See
-  [Receiving Cookie Parameters](#receiving-cookie-parameters).
-- Missing credentials produce `401`, as described in
-  [Extracting Credentials](#extracting-credentials).
+- Missing or malformed required request headers, unparseable JSON or form bodies, and
+  invalid `multipart/form-data` bodies return `400` starting with `Bad request: `.
+- Path or query values that fail to parse return `400` from Axum's extractors.
+- Missing required cookies or unparseable cookie values return `400`.
+- Missing required credentials return `401` from the credentials extractor.
 
-Error responses returned by your service use the document's declared bodies.
+See
 [Rejections from a Generated Server](./client-generation.md#rejections-from-a-generated-server)
-shows how a generated client reports the handler's rejections.
+for how a generated client handles these plain-text rejections.
 
 ## Streaming Server-Sent Events
 
-Some operations send a stream of events rather than one body. OpenAPI describes this
-with a `text/event-stream` response, the media type of [Server-Sent Events][mdn-sse]
-(SSE). The petstore's `streamPetVitals` operation uses one to send live smart-collar
-readings:
+For operations that return `text/event-stream`, the media type of
+[Server-Sent Events][mdn-sse] (SSE), your service returns a stream of events instead of
+a single body. In the petstore, `streamPetVitals` streams live smart-collar readings
+using this response declaration:
 
 ```json
 "responses": {
@@ -545,7 +573,7 @@ readings:
 }
 ```
 
-The schema describes one event. The generated trait method returns a
+The schema describes one event, so the generated trait method returns a
 [`BoxStream`][rustdoc-futures-boxstream] of `VitalsReading` values:
 
 ```rust
@@ -562,12 +590,14 @@ fn stream_pet_vitals(
 > + Send;
 ```
 
-`BoxStream` comes from the `futures` crate. When the generator writes a `Cargo.toml` ,
-it declares `futures` , and your own crate needs it too so your service can build the
-stream. When you already have every event, turn them into a stream with
+`BoxStream` comes from the `futures` crate. Under `--workspace`, the generated manifest
+declares `futures` for the server crate; add `futures` to your own service crate's
+`Cargo.toml` too so you can build streams.
+
+When you already have all the items in memory, turn an iterator into a stream with
 [`stream::iter()`][rustdoc-futures-iter] and box it with
-[`StreamExt::boxed()`][rustdoc-futures-boxed] . This body of `stream_pet_vitals()` sends
-one reading and then ends the stream:
+[`StreamExt::boxed()`][rustdoc-futures-boxed]. This `stream_pet_vitals()` body sends a
+single reading and closes the stream:
 
 ```rust
 use futures::StreamExt;
@@ -580,9 +610,9 @@ let reading = VitalsReading {
 Ok(ApiResponse::Ok(futures::stream::iter([reading]).boxed()))
 ```
 
-When events arrive over time, box any [`Stream`][rustdoc-futures-stream] that's
-`Send + 'static` . For example, the receiving half of a
-[`futures::channel::mpsc`][rustdoc-futures-mpsc] channel is a stream:
+When events arrive asynchronously over time, box any `Send + 'static`
+[`Stream`][rustdoc-futures-stream]. A
+[`futures::channel::mpsc`][rustdoc-futures-mpsc] receiver is a common choice:
 
 ```rust
 use futures::StreamExt;
@@ -592,13 +622,14 @@ tokio::spawn(forward_readings(request.path.pet_id, sender));
 Ok(ApiResponse::Ok(receiver.boxed()))
 ```
 
-Here, `forward_readings` stands for your own async function that sends each new reading
-through `sender` , and [`tokio::spawn`][rustdoc-tokio-spawn] runs it alongside the
-response. The response stays open as long as the channel does. When `forward_readings`
-returns and drops the sender, the stream ends, and so does the response.
+Here, `forward_readings` represents your own async task that pushes readings into
+`sender`, spawned with [`tokio::spawn`][rustdoc-tokio-spawn] so the response begins
+immediately. The HTTP response stays open while `sender` is alive and ends once
+`forward_readings` finishes and drops it.
 
-The generated handler wraps the stream in an Axum [`Sse`][rustdoc-axum-sse] response.
-Each item becomes the JSON `data` of one [`Event`][rustdoc-axum-sse-event] , in order:
+In `server.rs`, the generated handler wraps your stream in Axum's
+[`Sse`][rustdoc-axum-sse] response and serializes each item into the JSON `data` field
+of an [`Event`][rustdoc-axum-sse-event]:
 
 ```rust
 Ok(ApiResponse::Ok(body)) => (
@@ -610,25 +641,24 @@ Ok(ApiResponse::Ok(body)) => (
     .into_response(),
 ```
 
-This is an excerpt from the `stream_pet_vitals` handler in `server.rs` . An item that
-can't be serialized ends the response.
+If serializing an item fails, the SSE stream ends.
 
 ### Sending Whole Frames
 
-When the `text/event-stream` schema is a frame type, as described in
-[Reading Whole Frames](./client-generation.md#reading-whole-frames) , your method
-returns values of that type, and the handler sends each one as a whole event. The
-petstore's `stream_assistant_message()` returns `AssistantEventFrame` values in the
-`AssistantEventFrameStream` member of its payload union.
+When a `text/event-stream` response uses a frame schema (see
+[Reading Whole Frames](./client-generation.md#reading-whole-frames)), your service
+yields values of that frame type, and the handler converts each item into a complete
+Axum SSE event. For instance, `stream_assistant_message()` returns a stream of
+`AssistantEventFrame` values inside its `AssistantEventFrameStream` union variant.
 
-For each frame type, the generator implements
-`TryFrom<AssistantEventFrame> for axum::response::sse::Event` in `types.rs` . The
-conversion writes the item's `data` as JSON, or as text when the schema declares a plain
-`string` , and sets the event's name, ID, and retry time from the `event` , `id` , and
-`retry` properties that hold a value. A union of frame types, such as
-`AssistantTokenFrame` , converts whichever member it holds, and sends a member that has
-no `event` property under its discriminator value. The handler maps each item through
-that conversion:
+For every frame type, `oas3-gen` emits a
+`TryFrom<Frame> for axum::response::sse::Event` implementation in `types.rs`. That
+conversion writes `data` as JSON (or raw text when `data` is a plain `string`) and
+populates `event`, `id`, and `retry` whenever those fields hold values. A union of
+frame types like `AssistantTokenFrame` delegates to whichever variant it holds, using
+the variant's discriminator value if the member doesn't carry its own `event` field.
+
+Here's an excerpt from the `stream_assistant_message` handler in `server.rs`:
 
 ```rust
 axum::response::sse::Sse::new(futures::StreamExt::chain(
@@ -637,31 +667,32 @@ axum::response::sse::Sse::new(futures::StreamExt::chain(
 ))
 ```
 
-This is an excerpt from the `stream_assistant_message` handler. Because the operation
-declares the sentinel `[DONE]` , through `x-speakeasy-sse-sentinel` , the handler sends
-`data: [DONE]` after your last item. `x-sse-sentinel` works the same way. An `event` or
-`id` whose text has a line break, an `id` with a NUL character, or a `retry` that isn't
-a whole, non-negative number of milliseconds can't be sent, so the conversion returns an
-error and the response ends.
+Because `streamAssistantMessage` sets `x-speakeasy-sse-sentinel: "[DONE]"` (and
+`x-sse-sentinel` works the same way), the handler chains a final `data: [DONE]` event
+right after your stream finishes. Keep SSE wire constraints in mind when constructing
+frames: an `event` or `id` containing a newline, an `id` containing a NUL character, or
+a `retry` that isn't a non-negative whole number of milliseconds causes `try_from` to
+return an error, ending the response.
 
 ## Choosing Operations and Names
 
-In [Generating a Server Module](#generating-a-server-module), `--only list_pets` limited
-the trait to one method. [`--only` and `--exclude`](./generation-options.md#operation-filtering)
-select which trait methods and routes the generator creates. Both take normalized
-`snake_case` operation IDs, so `--exclude upload_pet_image` keeps every operation except
-the image upload.
+At the start of this chapter, `--only list_pets` narrowed the generated trait to a
+single method. [`--only` and `--exclude`](./generation-options.md#operation-filtering)
+accept comma-separated normalized `snake_case` operation IDs and control which trait
+methods and routes are emitted, so `--exclude upload_pet_image` keeps every operation
+except image uploads.
 
-A callback follows the operation that declares it. The petstore's `adoptPet` operation
-declares a `statusChanged` callback, which the server generates as the
-`adopt_pet_status_changed` trait method and route. `--only adopt_pet` keeps that
-callback's route and trait method, and `--exclude adopt_pet` removes them.
+Callbacks follow the operation that declares them. In the petstore, `adoptPet` declares
+a `statusChanged` callback, which server generation emits as the
+`adopt_pet_status_changed` trait method and route:
 
-You can also name a callback by its own normalized `snake_case` ID.
-`--only adopt_pet_status_changed` keeps only the callback, and
-`--exclude adopt_pet_status_changed` removes only the callback while `adopt_pet` stays.
+- `--only adopt_pet` includes both `adopt_pet` and `adopt_pet_status_changed`, while
+  `--exclude adopt_pet` omits both.
+- Naming the callback's own normalized ID overrides that pairing:
+  `--only adopt_pet_status_changed` generates only the callback, and
+  `--exclude adopt_pet_status_changed` drops the callback while keeping `adopt_pet`.
 
-The service trait is named `ApiServer` by default. To choose another name, pass
+To rename the service trait from its default `ApiServer`, pass
 [`--api-name`](./generation-options.md#api-name-override):
 
 ```bash
@@ -670,20 +701,20 @@ cargo run -- generate server-mod \
   --api-name PetStoreApi
 ```
 
-The trait is named `PetStoreApi`, and the generated router uses that name in its trait
-bound. Changing the trait's name doesn't rename its methods. To rename a method, pass
-[`--fn-name`](./generation-options.md#function-name-overrides) with the operation's
-`operationId` and the new name. For example, `--fn-name listPets=fetch_all_pets` renames
-`list_pets()` to `fetch_all_pets()` and its request type to `FetchAllPetsRequest`;
-implement the trait with the new names.
+Both the trait definition and `router()`'s trait bound switch to `PetStoreApi`. To
+rename individual trait methods and their request structs, pass
+[`--fn-name`](./generation-options.md#function-name-overrides) with
+`operationId=new_name`. For example, `--fn-name listPets=fetch_all_pets` produces
+`fetch_all_pets()` and `FetchAllPetsRequest`.
 
-The [Flag Summary](./generation-options.md#flag-summary) lists the remaining options,
-and [Builder Pattern](./builders.md) explains request construction.
+For the full set of flags, see the [Flag Summary](./generation-options.md#flag-summary),
+and see [Builder Pattern](./builders.md) for constructing request structs in tests and
+application code.
 
 [mdn-sse]: https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events
-[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.104/anyhow/type.Result.html
+[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.105/anyhow/type.Result.html
 [rustdoc-axum-default-body-limit]: https://docs.rs/axum/0.8.9/axum/extract/struct.DefaultBodyLimit.html
-[rustdoc-axum-extra-query]: https://docs.rs/axum-extra/0.12.6/axum_extra/extract/struct.Query.html
+[rustdoc-axum-extra-query]: https://docs.rs/axum-extra/0.12.7/axum_extra/extract/struct.Query.html
 [rustdoc-axum-from-request-parts]: https://docs.rs/axum/0.8.9/axum/extract/trait.FromRequestParts.html
 [rustdoc-axum-json]: https://docs.rs/axum/0.8.9/axum/struct.Json.html
 [rustdoc-axum-multipart]: https://docs.rs/axum/0.8.9/axum/extract/struct.Multipart.html
@@ -706,7 +737,7 @@ and [Builder Pattern](./builders.md) explains request construction.
 [rustdoc-str]: https://doc.rust-lang.org/std/primitive.str.html
 [rustdoc-string]: https://doc.rust-lang.org/std/string/struct.String.html
 [rustdoc-sync]: https://doc.rust-lang.org/std/marker/trait.Sync.html
-[rustdoc-tokio-spawn]: https://docs.rs/tokio/1.53.2/tokio/task/fn.spawn.html
+[rustdoc-tokio-spawn]: https://docs.rs/tokio/1.55.0/tokio/task/fn.spawn.html
 [rustdoc-unit]: https://doc.rust-lang.org/std/primitive.unit.html
 [rustdoc-validate]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html
 [rustdoc-vec]: https://doc.rust-lang.org/std/vec/struct.Vec.html
