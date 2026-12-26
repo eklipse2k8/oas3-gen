@@ -56,7 +56,7 @@ pub struct DefaultVariant {
 
 impl FieldDef {
   /// Returns the name this field serializes under: its `#[serde(rename)]` value when present,
-  /// otherwise the Rust field name.
+  /// otherwise the Rust field name without any `r#` prefix.
   #[must_use]
   pub fn serde_name(&self) -> &str {
     self
@@ -66,7 +66,7 @@ impl FieldDef {
         SerdeAttribute::Rename(name) => Some(name.as_str()),
         _ => None,
       })
-      .unwrap_or_else(|| self.name.as_str())
+      .unwrap_or_else(|| self.name.unraw())
   }
 
   #[must_use]

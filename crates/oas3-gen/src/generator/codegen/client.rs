@@ -694,7 +694,7 @@ impl ToTokens for ClientStructFragment<'_> {
       let label = name.to_string();
       let fields = stored.iter().map(|scheme| {
         let field = &scheme.field;
-        let field_label = field.as_str().trim_start_matches("r#");
+        let field_label = field.unraw();
         quote! { .field(#field_label, &self.#field) }
       });
       quote! {
@@ -775,7 +775,7 @@ impl ToTokens for ClientConstructorsFragment<'_> {
     let unset = quote! { #(#unset)* };
     let setters = self.schemes.iter().map(|scheme| {
       let field = &scheme.field;
-      let setter = format_ident!("with_{}", field.as_str().trim_start_matches("r#"));
+      let setter = format_ident!("with_{}", field);
       if let CredentialKind::ApiKey {
         location: ApiKeyLocation::Cookie,
         parameter_name,

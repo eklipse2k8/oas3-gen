@@ -40,13 +40,11 @@ impl PathSegment {
   pub fn to_axum_segment(&self) -> String {
     match self {
       Self::Literal(lit) => lit.clone(),
-      Self::Param(field) => format!("{{{}}}", field.as_str()),
+      Self::Param(field) => format!("{{{}}}", field.unraw()),
       Self::Mixed { format, params } => {
         let mut result = format.clone();
         for param in params {
-          if let Some(pos) = result.find("{}") {
-            result.replace_range(pos..pos + 2, &format!("{{{}}}", param.as_str()));
-          }
+          result = result.replacen("{}", &format!("{{{}}}", param.unraw()), 1);
         }
         result
       }

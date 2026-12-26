@@ -559,8 +559,7 @@ fn if_chain(branches: impl IntoIterator<Item = Branch>, otherwise: Option<TokenS
 
 /// Local variable that collects a field's parts across the loop.
 fn local_name(field: &MultipartFieldInfo) -> Ident {
-  let name = field.name.as_str();
-  format_ident!("{}_parts", name.strip_prefix("r#").unwrap_or(name))
+  format_ident!("{}_parts", field.name)
 }
 
 fn is_optional_file(field: &MultipartFieldInfo) -> bool {
