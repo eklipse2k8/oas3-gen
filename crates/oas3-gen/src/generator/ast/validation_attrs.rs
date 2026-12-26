@@ -3,21 +3,23 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use serde_json::Number;
 
-use crate::generator::ast::{Rounding, RustPrimitive, StructToken, TypeRef, types::render_unsigned_integer};
+use crate::generator::ast::{
+  FieldNameToken, Rounding, RustPrimitive, StructToken, TypeRef, types::render_unsigned_integer,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RegexKey {
   owner_type: StructToken,
   owner_variant: Option<String>,
-  field: String,
+  field: FieldNameToken,
 }
 
 impl RegexKey {
-  pub fn for_struct(type_name: &StructToken, field_name: &str) -> Self {
+  pub fn for_struct(type_name: &StructToken, field_name: &FieldNameToken) -> Self {
     Self {
       owner_type: type_name.clone(),
       owner_variant: None,
-      field: field_name.to_string(),
+      field: field_name.clone(),
     }
   }
 
@@ -26,7 +28,7 @@ impl RegexKey {
     if let Some(variant) = &self.owner_variant {
       parts.push(variant.as_str());
     }
-    parts.push(self.field.as_str());
+    parts.push(self.field.unraw());
     parts
   }
 }

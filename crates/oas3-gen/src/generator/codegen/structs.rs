@@ -156,7 +156,7 @@ impl<'a> StructFieldFragment<'a> {
       .iter()
       .map(|attr| match attr {
         ValidationAttribute::Regex(_) => {
-          let key = RegexKey::for_struct(&self.struct_def.name, self.field.name.as_str());
+          let key = RegexKey::for_struct(&self.struct_def.name, &self.field.name);
           self.regex_lookup.get(&key).map_or_else(
             || attr.clone(),
             |const_token| ValidationAttribute::Regex(const_token.to_string()),

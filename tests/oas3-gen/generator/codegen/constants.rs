@@ -1,8 +1,9 @@
 use http::{HeaderName, header};
-use oas3_gen::generator::ast::constants::HttpHeaderRef;
+use oas3_gen::generator::{TypesMode, ast::constants::HttpHeaderRef};
 use proptest::prelude::*;
+use rstest::rstest;
 
-use super::compact;
+use super::{assert_snippets, compact};
 
 const STANDARD_HEADERS: &[HeaderName] = &[
   header::ACCEPT,
@@ -46,6 +47,23 @@ fn with_title_case(name: &str) -> String {
     })
     .collect::<Vec<_>>()
     .join("-")
+}
+
+#[rstest]
+fn each_pattern_keeps_its_own_constant_when_names_collide() -> anyhow::Result<()> {
+  let types = generated!("codegen/patterns.json", TypesMode, Types)?;
+  assert_snippets(
+    &types,
+    &[
+      r#"static REGEX_PET_OWNER_TYPE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("^[a-z]+$")"#,
+      r#"static REGEX_PET_OWNER_TYPE_2: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("^[0-9]+$")"#,
+      r#"regex(path = "REGEX_PET_OWNER_TYPE"))] pub owner_type:"#,
+      r#"regex(path = "REGEX_PET_OWNER_TYPE_2"))] pub r#type:"#,
+    ],
+  );
+  Ok(())
 }
 
 proptest! {
