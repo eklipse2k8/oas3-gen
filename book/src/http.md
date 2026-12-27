@@ -1,63 +1,61 @@
 # HTTP Requests and Responses
 
-An operation connects an HTTP method and path to parameters, a request body, and
-possible responses. This chapter explains how those declarations become Rust types,
-including credentials, headers, and multipart fields.
+An OpenAPI operation ties an HTTP method and URL path to its parameters, authentication
+requirements, request body, and possible responses. This chapter documents the shared
+rules `oas3-gen` applies to both clients and servers when turning those HTTP
+declarations into Rust types.
 
-The examples use `fixtures/petstore.json` . Rust excerpts omit unrelated fields and
-attributes. For application code that uses these types, see
-[Client Generation](./client-generation.md) or
-[Server Generation](./server-generation.md) .
+Examples come from `fixtures/petstore.json` and omit unrelated fields and attributes.
+For worked application code that calls clients or implements servers with these types,
+see [Client Generation](./client-generation.md) and
+[Server Generation](./server-generation.md).
 
 - [Operations and Parameters](#operations-and-parameters)
 - [Security Schemes](#security-schemes)
-- [Responses](#responses)
 - [Multipart Form Bodies](#multipart-form-bodies)
+- [Responses](#responses)
 
 ## Operations and Parameters
 
-Each operation under `paths` becomes a client method, a server trait method, and a
-server route, named after its `operationId` in `snake_case` . The operation's parameters
-and request body travel together in a request struct named after it. For example,
-`showPetById` becomes `show_pet_by_id()` , which takes a `ShowPetByIdRequest` whose
-`path` and `header` fields hold its path and header parameters.
+Every operation under `paths` becomes a client method, a server trait method, and a
+server route, named after its `operationId` converted to `snake_case`. The operation's
+parameters and request body live together in a request struct named after that
+operation. For example, `showPetById` becomes `show_pet_by_id()`, taking a
+`ShowPetByIdRequest` whose `path` and `header` fields hold its path and header
+parameters.
 
-Only server output includes the operations under `webhooks` . The petstore's
-`petAdopted` webhook becomes the trait method `pet_adopted()` and the route
-`/webhooks/petAdopted` . The client doesn't get a method for it.
-
-
+Operations declared under `webhooks` appear only in server output. In the petstore, the
+`petAdopted` webhook generates the `pet_adopted()` trait method and the
+`/webhooks/petAdopted` route, while client output omits it.
 
 ### Path Item References
 
-OpenAPI 3.1 lets an entry in `paths` or `webhooks` reference a reusable Path Item in
-`components.pathItems` instead of declaring its operations in place. The petstore
-declares the vaccination endpoints this way:
+OpenAPI 3.1 allows an entry under `paths` or `webhooks` to reference a reusable Path
+Item under `components.pathItems` instead of listing operations inline. The petstore
+defines its vaccination endpoints this way:
 
 ```json
 "/pets/{petId}/vaccinations": { "$ref": "#/components/pathItems/PetVaccinations" }
 ```
 
-The `PetVaccinations` component declares the `petId` parameter, a `get` operation named
-`listVaccinations` , and a `post` operation named `recordVaccination` . The generator
-follows the reference and generates those operations as though they were written under
-`paths` . The client gets `list_vaccinations()` and `record_vaccination()` methods, and
-the server gets both trait methods and their route. The `inventoryLow` webhook
-references the `InventoryLowWebhook` component in the same way and becomes the server's
-`inventory_low()` method.
+`PetVaccinations` defines the shared `petId` parameter alongside a `get` operation
+(`listVaccinations`) and a `post` operation (`recordVaccination`). `oas3-gen` resolves
+the reference and emits `list_vaccinations()` and `record_vaccination()` on both the
+client and the server, as if they had been written directly under `paths`. The
+`inventoryLow` webhook references `InventoryLowWebhook` the same way, producing the
+server's `inventory_low()` method.
 
-A Path Item component can itself reference another component. The generator follows the
-chain, and fields written next to a `$ref` , such as a `summary` , take precedence over
-the fields of the component it names. The generator follows only
-`#/components/pathItems/` references within the same document. A missing component or a
-reference cycle produces no operations for that entry.
+Path Item components can reference other Path Item components in a chain, and fields
+placed beside a `$ref` (such as a `summary`) override fields on the target component.
+Only local `#/components/pathItems/` references within the same document are resolved;
+a missing target or a reference cycle yields no operations for that entry.
 
 ### Query Parameters
 
-OpenAPI's default serialization for query parameters is the `form` style with
-`explode: true` . For an array, that means one `name=value` pair per item, with the name
-repeated. The petstore's `searchPets` operation declares its `tags` filter without a
-`style` , so it uses that default:
+OpenAPI's default serialization for query parameters is `style: form` with
+`explode: true`. For an array, that sends one `name=value` pair per element with the
+key repeated. In the petstore, `searchPets` leaves `style` and `explode` unset on its
+`tags` parameter:
 
 ```json
 {
@@ -68,7 +66,7 @@ repeated. The petstore's `searchPets` operation declares its `tags` filter witho
 }
 ```
 
-The generated query struct holds the array as a [`Vec`][rustdoc-vec] :
+The generated query struct stores the array as a [`Vec`][rustdoc-vec]:
 
 ```rust
 pub struct SearchPetsRequestQuery {
@@ -81,15 +79,15 @@ pub struct SearchPetsRequestQuery {
 }
 ```
 
-When `tags` holds `calm` and `shy` , the query carries `tags=calm&tags=shy` .
-[Query Arrays](./client-generation.md#query-arrays) shows how the client sends these
-values, and [Connecting the Router](./server-generation.md#connecting-the-router) shows
-how the server reads them.
+Passing `["calm", "shy"]` sends `tags=calm&tags=shy`. See
+[Query Arrays](./client-generation.md#query-arrays) for client serialization and
+[Receiving Request Parameters](./server-generation.md#receiving-request-parameters) for
+how generated servers extract repeated query keys.
 
-With `explode: false` , the items share a single pair. They're joined by a comma for
-`form` , a space for `spaceDelimited` , or `|` for `pipeDelimited` , and the generator
-adds a `serde_with` adapter that joins and splits them. The petstore's `listPets`
-declares its `tags` filter with `style: form` and `explode: false` :
+When a parameter sets `explode: false`, all items travel in a single `name=value` pair,
+joined by `,` (`form`), a space (`spaceDelimited`), or `|` (`pipeDelimited`).
+`oas3-gen` attaches a `serde_with` adapter to join and split them. In the petstore,
+`listPets` declares `tags` with `style: form` and `explode: false`:
 
 ```rust
 pub struct ListPetsRequestQuery {
@@ -100,15 +98,26 @@ pub struct ListPetsRequestQuery {
 }
 ```
 
-The same two tags now travel as one `tags` pair whose value is `calm,shy` . A tag that
-contains a comma arrives as two tags.
+Now `"calm"` and `"shy"` travel as `tags=calm,shy`. Because there is no delimiter
+escaping, a tag containing a literal comma is split into two values on the receiving
+side.
+
+### Header Parameters
+
+Parameters declared with `in: header` are grouped into the request struct's `header`
+field, and `oas3-gen` emits [`http::HeaderName`][rustdoc-http-header-name] constants
+for custom headers (reusing `http::header` constants for standard HTTP headers). As
+OpenAPI specifies, header parameters named `Accept`, `Content-Type`, or `Authorization`
+are ignored, because media types control `Accept` and `Content-Type`, and
+[Security Schemes](#security-schemes) control `Authorization`. See
+[Header Emission](./generation-options.md#header-emission) for the `--all-headers`
+flag and examples.
 
 ### Cookie Parameters
 
-A parameter declared with `in: cookie` travels in the `Cookie` header. The request
-struct holds an operation's cookie parameters in a nested struct in its `cookie` field.
-The petstore's `getPetCard` operation declares two optional cookies, `cardTheme` and
-`recentlyViewed` . This excerpt omits the structs' attributes:
+Parameters declared with `in: cookie` travel in the `Cookie` header and are grouped
+into the request struct's `cookie` field. The petstore's `getPetCard` declares two
+optional cookies, `cardTheme` and `recentlyViewed` (shown here without attributes):
 
 ```rust
 pub struct GetPetCardRequest {
@@ -124,34 +133,36 @@ pub struct GetPetCardRequestCookie {
 }
 ```
 
-Cookie parameters use OpenAPI's `form` style. An array's items are joined with commas
-into one value, and each `name=value` pair is percent-encoded with the
-[`cookie`][rustdoc-cookie] crate. [Cookie Parameters](./client-generation.md#cookie-parameters)
-shows how the client sends them, and
-[Receiving Cookie Parameters](./server-generation.md#receiving-cookie-parameters) shows
-how the server reads them.
+Cookie parameters use OpenAPI's `form` style: array items are joined with commas into a
+single value, and each `name=value` pair is percent-encoded using the
+[`cookie`][rustdoc-cookie] crate. See
+[Cookie Parameters](./client-generation.md#cookie-parameters) for client encoding and
+[Receiving Cookie Parameters](./server-generation.md#receiving-cookie-parameters) for
+server parsing.
 
-A cookie that carries a credential belongs in an `apiKey` security scheme with
-`in: cookie` , as the petstore's `SessionCookie` does. See
-[Security Schemes](#security-schemes) .
+Cookies that carry authentication credentials should be declared as an `apiKey`
+security scheme with `in: cookie` (like the petstore's `SessionCookie`) rather than as
+ordinary cookie parameters; see [Security Schemes](#security-schemes).
 
 ### Deprecated Operations
 
-An operation marked `deprecated: true` is still generated. Its client method carries the
-[`#[deprecated]`][reference-deprecated] attribute, as [Deprecated Operations](./client-generation.md#deprecated-operations)
-shows. A deprecated schema property, such as the `tag` property of `Pet` , gets
-`#[deprecated]` on its field in both outputs.
+Operations marked `deprecated: true` are still generated. On clients, the generated
+method carries Rust's [`#[deprecated]`][reference-deprecated] attribute (see
+[Deprecated Operations](./client-generation.md#deprecated-operations)); on servers, the
+trait method omits `#[deprecated]` so implementing the trait doesn't trigger warnings.
+A deprecated schema property, such as `Pet.tag`, receives `#[deprecated]` on its struct
+field in both client and server output.
 
 ## Security Schemes
 
-OpenAPI describes authentication in two places. A *security scheme* under
-`components.securitySchemes` describes a credential and how it travels in a request. A
-*security requirement* in `security` names the schemes an operation accepts. The
-generator supports `apiKey` schemes in headers, query parameters, and cookies, and
-`http` schemes that use bearer tokens.
+OpenAPI separates authentication into two parts: a *security scheme* under
+`components.securitySchemes` describes a credential and where it travels, and a
+*security requirement* under `security` lists which schemes an operation accepts.
+`oas3-gen` generates credential handling for `apiKey` schemes (in headers, query
+parameters, or cookies) and `http` bearer token schemes.
 
-Let's start with a header key. This excerpt from the petstore declares a scheme named
-`ApiKeyAuth` and uses it as the default requirement:
+Here is how the petstore declares a header API key (`ApiKeyAuth`) and applies it as the
+API's default requirement:
 
 ```json
 {
@@ -169,13 +180,13 @@ Let's start with a header key. This excerpt from the petstore declares a scheme 
 }
 ```
 
-The scheme name, `ApiKeyAuth` , identifies the credential in generated Rust names. The
-`name` value, `X-Api-Key` , identifies the HTTP header. Operations inherit the top-level
-`security` unless they declare their own requirements.
+The scheme key (`ApiKeyAuth`) drives the generated Rust field and method names, while
+`name` (`X-Api-Key`) sets the HTTP header name. Operations inherit top-level `security`
+unless they declare their own `security` array.
 
-A bearer scheme is an `http` scheme whose `scheme` value is `bearer` . It has no `name`
-, because the token always travels in the `Authorization` header as `Bearer <token>` .
-The petstore declares one named `BearerAuth` :
+A bearer scheme is an `http` scheme whose `scheme` is `bearer` (matched
+case-insensitively, following HTTP conventions). It omits `name` because bearer tokens
+always travel in `Authorization: Bearer <token>`:
 
 ```json
 {
@@ -187,125 +198,236 @@ The petstore declares one named `BearerAuth` :
 }
 ```
 
-The generator matches `bearer` in any case, as HTTP does. A `bearerFormat` value, such
-as `JWT` , only documents the token, so it doesn't change the generated code. A header
-parameter named `Authorization` doesn't produce credentials; OpenAPI says to ignore it,
-as [Header Emission](./generation-options.md#header-emission) explains.
+A `bearerFormat` such as `"JWT"` is purely informational and doesn't affect generated
+code. Header parameters named `Authorization` don't generate credentials either; see
+[Header Emission](./generation-options.md#header-emission).
 
 ### Requirements
 
-The entries in the `security` array are alternatives: a request needs to satisfy one
-entry. Within an entry, all the named schemes are required. These petstore operations,
-most of them under `/staff/keys` , show how the grouping changes the requirement:
+A `security` array is a list of alternatives: an incoming request only needs to satisfy
+one entry, while every scheme listed *inside* a single entry is required together. The
+petstore demonstrates every combination:
 
-| Operation's `security` | Requirement | Petstore operation |
+| Operation's `security` | Meaning | Petstore example |
 |---|---|---|
-| `[{"ApiKeyAuth": []}]`, inherited from the top level | Supply the header key. | `listApiKeys` |
-| `[{"QueryKey": []}, {"SessionCookie": []}]` | Supply a query key or a session cookie. | `createApiKey` |
-| `[{"ApiKeyAuth": [], "SessionCookie": []}]` | Supply both the header key and the session cookie. | `getApiKey` |
-| `[{"BearerAuth": []}, {"ApiKeyAuth": []}]` | Supply a bearer token or the header key. | `revokeApiKey` |
-| `[{}, {"ApiKeyAuth": []}]` | Allow anonymous access, or accept the header key. | `listPets` |
-| `[]` or `[{}]` | Allow anonymous access, replacing any top-level requirement. | `getHealth` |
+| `[{"ApiKeyAuth": []}]` (inherited) | Header key required | `listApiKeys` |
+| `[{"QueryKey": []}, {"SessionCookie": []}]` | Query key *or* session cookie | `createApiKey` |
+| `[{"ApiKeyAuth": [], "SessionCookie": []}]` | Header key *and* session cookie | `getApiKey` |
+| `[{"BearerAuth": []}, {"ApiKeyAuth": []}]` | Bearer token *or* header key | `revokeApiKey` |
+| `[{}, {"ApiKeyAuth": []}]` | Anonymous access allowed, or header key | `listPets` |
+| `[]` or `[{}]` | Anonymous access (overrides top-level `security`) | `getHealth` |
 
-`QueryKey` is an `apiKey` scheme read from the `api_key` query parameter, and
-`SessionCookie` is one read from the `session` cookie. `BearerAuth` is the bearer scheme
-shown earlier.
+Here `QueryKey` is an `apiKey` in the `api_key` query parameter, `SessionCookie` is an
+`apiKey` in the `session` cookie, and `BearerAuth` is the bearer scheme above.
 
-The server represents a credential as required when every alternative needs it.
-Otherwise, the field is optional, and the extractor checks that the supplied credentials
-complete at least one alternative. These checks establish that credentials are present.
-Your service still needs to decide whether their values authorize the request.
+On generated servers, a credential field is required (`SecretString`) only when *every*
+alternative requires it. Otherwise it is optional (`Option<SecretString>`), and the
+extractor checks that at least one alternative is satisfied. Remember that generated
+extractors only verify *presence*; your service method still decides whether a key is
+authorized.
 
-Other schemes, such as HTTP basic authentication and OAuth 2.0, don't produce generated
-credentials. The generator reports a warning for each referenced scheme it can't handle.
-If an operation has an alternative containing one of these schemes, all its credential
-fields become optional, including those in that same alternative. The generated
-extractor can't enforce the full requirement, so your application must handle
-authorization for that operation. In the petstore, `replaceApiKey` accepts `BasicAuth`
-or `ApiKeyAuth` , and `adoptPet` accepts OAuth 2.0, OpenID Connect, or `ApiKeyAuth` .
-Both operations receive the header key as an optional field.
+Security schemes `oas3-gen` doesn't handle, such as HTTP Basic authentication, OAuth
+2.0, and OpenID Connect, emit a generation warning when referenced and don't produce
+credential fields. Whenever an operation includes an alternative containing an
+unsupported scheme, *all* of that operation's generated credential fields become
+optional because the extractor can't verify the full security expression. In the
+petstore, `replaceApiKey` (`BasicAuth` or `ApiKeyAuth`) and `adoptPet` (OAuth 2.0,
+OpenID Connect, or `ApiKeyAuth`) both receive `api_key_auth` as an `Option`, leaving
+full enforcement to your service.
 
 ### Keeping Keys Out of Logs
 
-The server stores API keys and bearer tokens as
-[`secrecy::SecretString`][rustdoc-secret-string] . The client uses the same type for
-query keys and bearer tokens. `SecretString` prints `[REDACTED]` in debug output and
-clears its stored value when dropped. It implements neither [`Display`][rustdoc-display]
-, [`Serialize`][rustdoc-serde-serialize] , nor [`PartialEq`][rustdoc-partial-eq] .
+Generated servers store every API key and bearer token as a
+[`secrecy::SecretString`][rustdoc-secret-string], and generated clients use the same
+type for query keys and bearer tokens. `SecretString` formats as `[REDACTED]` in
+`Debug` output, zeroes its memory on drop, and intentionally omits
+[`Display`][rustdoc-display], [`Serialize`][rustdoc-serde-serialize], and
+[`PartialEq`][rustdoc-partial-eq].
 
 Client header keys use sensitive [`http::HeaderValue`][rustdoc-http-header-value]
-values. They print as `Sensitive` , but their values aren't cleared when dropped.
+values, which format as `Sensitive` in `Debug` output (though their bytes aren't
+zeroed on drop).
 
-To read a `SecretString` , call `expose_secret()` with
-[`secrecy::ExposeSecret`][rustdoc-expose-secret] in scope; the [server example](./server-generation.md#reading-and-checking-keys)
-shows how. Once exposed, the returned string is ordinary text, so keep it out of log
-output.
+To inspect a `SecretString`, bring [`secrecy::ExposeSecret`][rustdoc-expose-secret]
+into scope and call `expose_secret()` (see
+[Reading and Checking Keys](./server-generation.md#reading-and-checking-keys)). Once
+exposed, the returned `&str` is ordinary text, so avoid logging it.
 
-[Sending Credentials](./client-generation.md#sending-credentials) shows how the client
-stores and sends each scheme, and
-[Receiving Credentials](./server-generation.md#receiving-credentials) shows the server's
-credential types and rejections.
+For walkthroughs on each side, see
+[Sending Credentials](./client-generation.md#sending-credentials) and
+[Receiving Credentials](./server-generation.md#receiving-credentials).
+
+## Multipart Form Bodies
+
+An operation whose request body uses `multipart/form-data` gets a body struct in
+`types.rs`. On the client, each field becomes one or more multipart parts; on the
+server, the generated handler parses incoming parts back into that struct. Each part
+takes the property's wire name and an encoding derived from the property's schema plus
+any OpenAPI `encoding` entry.
+
+Let's look at four properties of the petstore's `IntakeForm` (used by
+`submitIntakeForm`):
+
+```json
+"IntakeForm": {
+  "type": "object",
+  "description": "A shelter intake form",
+  "required": ["name", "attachments"],
+  "properties": {
+    "name": { "type": "string" },
+    "file": {
+      "anyOf": [{ "type": "string", "format": "binary" }, { "type": "null" }],
+      "description": "The previous owner's records"
+    },
+    "attachments": { "type": "array", "items": { "type": "string", "format": "binary" } },
+    "quality": { "$ref": "#/components/schemas/CoatQuality" }
+  }
+}
+```
+
+That generates `name: String`, `file: Option<Vec<u8>>`, `attachments: Vec<Vec<u8>>`,
+and `quality: Option<CoatQuality>`. The full `IntakeForm` also exercises base64 text,
+numbers, dates, nested objects, maps, and `encoding` overrides. For client and server
+code examples, see
+[Sending Multipart Bodies](./client-generation.md#sending-multipart-bodies) and
+[Receiving Multipart Bodies](./server-generation.md#receiving-multipart-bodies).
+
+### Choosing the Part for Each Property
+
+Without an explicit `encoding` override, each property type maps to multipart parts as
+follows:
+
+| Property schema | Part produced |
+|---|---|
+| `type: string` with `format: binary` | File part (`application/octet-stream`) carrying raw bytes |
+| Untyped schema, such as `{}` | File part carrying raw bytes (OpenAPI 3.1 treats untyped multipart properties as binary) |
+| `type: string` or string `enum` | Text part holding the string |
+| `type: string` with `format: byte` | Text part holding base64 text |
+| `type: integer`, `number`, `boolean`, or numeric `enum` | Text part holding the formatted value, such as `3` or `true` |
+| `format: date`, `date-time`, `time`, or `uuid` | Text part holding the serialized value, such as `2026-10-07T16:42:52Z` |
+| `type: object`, a `$ref` to one, or a discriminated `oneOf` | `application/json` part |
+| Untagged `anyOf`/`oneOf`, or a freeform schema (`additionalProperties: true`) | Text part if the value is a string; `application/json` part otherwise |
+| `type: array` | One part per element, encoded by the rules above |
+| `additionalProperties` | One part per map entry, named by its key |
+
+For schemas used *only* as multipart bodies, an untyped property becomes
+[`Vec<u8>`][rustdoc-vec] and `items: {}` becomes `Vec<Vec<u8>>`, allowing one field to
+carry multiple uploaded files (as `uploadMedia`'s `cover` and `file` properties do). If
+the same schema also appears in a JSON response or another struct, the field remains
+[`serde_json::Value`][rustdoc-serde-json-value] so its JSON representation doesn't
+change, and `oas3-gen` emits a warning.
+
+Sending non-string untagged union values as `application/json` lets the server tell the
+string `"5"` apart from the number `5` when reconstructing the struct.
+
+### Encoding Objects
+
+An entry under a media type's `encoding` map (an OpenAPI *Encoding Object*) overrides how
+one property is formatted.
+
+Setting `contentType` changes the `Content-Type` header on that property's parts, with
+a few safety rules:
+
+- If `contentType` lists multiple comma-separated types (such as
+  `image/png, image/jpeg`), `oas3-gen` uses the first one and warns because a single
+  part can only carry one `Content-Type`.
+- A wildcard like `image/*` isn't a concrete media type, so `oas3-gen` falls back to
+  the default (`application/octet-stream` for `IntakeForm.thumbnail`) and warns.
+- A JSON `contentType` serializes the value as JSON, so a string with
+  `contentType: application/json` is sent quoted as `"hello"`.
+- Objects are always serialized as JSON. Requesting a non-JSON `contentType` like
+  `application/xml` on an object keeps `application/json` and emits a warning.
+- Any non-UTF-8 `charset` on a text part is rewritten to `charset=utf-8` with a
+  warning, because Rust strings are UTF-8.
+
+Setting `style`, `explode`, or `allowReserved` switches a non-file property to
+query-style serialization (ignoring `contentType` for text values and skipping
+percent-encoding; file properties stay file parts):
+
+| Property kind | Encoding | Parts produced |
+|---|---|---|
+| Array | `explode: true` (default for `form`) | One part per element |
+| Array | `explode: false` | One part with elements joined by `,` (`form`), space (`spaceDelimited`), or `\|` (`pipeDelimited`) |
+| Object | `style: deepObject` | One part per member, named `property[member]` |
+| Object | `style: form`, `explode: true` | One part per member, named by the member |
+| Object | `style: form`, `explode: false` | One part with alternating names and values, such as `min,1,max,5` |
+
+In the petstore, `IntakeForm` exercises these directly: `ids` uses `pipeDelimited` with
+`explode: false`, `filter` uses `deepObject`, `range` uses `form` with `explode: false`,
+and `extras` uses `form` with `explode: true`.
+
+As with query parameters, delimiter-joined serialization has no escaping. An element
+containing the delimiter (like `a,b` in a comma-joined list) arrives as two elements.
+An unsupported `style` such as `matrix` falls back to `form` with a warning.
+
+Encoding Objects can also declare per-part `headers`. Generated clients don't send part
+headers and generated servers don't expose them, so `oas3-gen` warns whenever a part
+header is marked `required: true`.
+
+### Generation Warnings
+
+`oas3-gen` also warns when a multipart specification relies on behavior it can't match
+literally:
+
+- An `encoding` entry names a property that doesn't exist on the body schema.
+- The top-level body schema isn't an object with properties (for example, a `oneOf`);
+  parts are derived from its JSON form, so binary fields aren't sent as files.
+- The media type is a `multipart/*` subtype other than `multipart/form-data` (such as
+  `multipart/mixed`); the client still sends `multipart/form-data`.
+- A property name contains `"` or a line break, which can't appear in a part header.
+- An array contains nested arrays, whose inner arrays are sent as JSON text.
+
+Note also that the underlying OpenAPI parser doesn't retain `contentEncoding`, so a
+`type: string` property with `contentEncoding: base64` travels as a plain text part
+rather than `application/octet-stream`.
 
 ## Responses
 
-Generated operations share a response enum named `ApiResponse` . Its variants represent
-the status codes declared by the selected operations. When both success and failure
-payloads are needed, the enum has the form `ApiResponse<Value, Failure>` . In module
-output, you'll find it in `types.rs` .
+All operations in a generated module share a single response enum named `ApiResponse`
+in `types.rs` (renamed to `ApiResponseType` if one of your schemas already claims the
+name `ApiResponse`). Its variants cover every HTTP status declared across the selected
+operations, parameterized by `Value` for 2xx successes and `Failure` for all other
+statuses (omitting either type parameter if no status uses it).
 
-The generator also adds an `Other` variant for responses that the document doesn't
-declare. Its shape depends on the output. In client output, `Other` holds a response the
-client won't decode, which it returns unread. In server output, it lets a service send a
-status that the operation doesn't declare. The following table shows the possible
-variant shapes:
+`ApiResponse` also includes an `Other` variant for undeclared responses, shaped
+according to whether you generated a client or a server:
 
-| Variant shape | When |
+| Variant shape | Meaning |
 |---|---|
-| `Ok(Value)`, `Created(Value)`, ... | A 2xx status that carries a body in at least one operation |
-| `NotFound(Failure)`, `Conflict(Failure)`, ... | Any other declared status that carries a body |
-| `NoContent`, `NotModified`, ... | A status that has no body, and no [headers](#response-headers) in its class, in any operation |
-| `ClientError(http::StatusCode, Failure)` | A range such as `4XX`; the concrete status travels with the body |
-| `Unknown(http::StatusCode, Failure)` | The spec's `default` response, when it declares a body |
-| `Other(Box<reqwest::Response>)` | Client output: a response with a status the operation doesn't declare, or a declared status under a media type it doesn't declare |
-| `Other(http::StatusCode, Vec<u8>)` | Server output: a status the operation doesn't declare, when it has no `default` response |
+| `Ok(Value)`, `Created(Value)`, ... | A 2xx status that carries a body or headers in at least one operation |
+| `NotFound(Failure)`, `Conflict(Failure)`, ... | A non-2xx declared status that carries a body or headers |
+| `NoContent`, `NotModified`, ... | A status that has neither a body nor [headers](#response-headers) in any operation |
+| `ClientError(http::StatusCode, Failure)` | A status range such as `4XX`, carrying the concrete status code |
+| `Unknown(http::StatusCode, Failure)` | The OpenAPI `default` response, when it carries a body |
+| `Other(Box<reqwest::Response>)` | Client output: an undeclared status, or a declared status with an undeclared media type, returned unread |
+| `Other(http::StatusCode, Vec<u8>)` | Server output: an undeclared status with a raw byte body, emitted when no operation uses `default` |
 
-The variants that carry a status use [`http::StatusCode`][rustdoc-http-status] . The
-client's `Other` holds the unread [`reqwest::Response`][rustdoc-reqwest-response] , so
-you can still read its status, headers, and body. Because that type isn't
-[`Clone`][rustdoc-clone] , the client's response enum derives only
-[`Debug`][rustdoc-debug] . The server's `Other` holds its raw body in a
-[`Vec<u8>`][rustdoc-vec] .
+Status-carrying variants use [`http::StatusCode`][rustdoc-http-status]. Because
+[`reqwest::Response`][rustdoc-reqwest-response] isn't [`Clone`][rustdoc-clone], a
+client's `ApiResponse` derives only [`Debug`][rustdoc-debug], while a server's
+`ApiResponse` derives both `Debug` and `Clone`.
 
-Each operation supplies its own types for `Value` and `Failure` . We'll call these the
-two *response classes*: `Value` covers 2xx statuses, and `Failure` covers the remaining
-statuses. Before accounting for headers, the body types determine each parameter as
-follows:
+Each operation supplies concrete types for the two *response classes* (`Value` for 2xx,
+`Failure` for everything else). Before wrapping headers, the body types in a class pick
+its type parameter as follows:
 
-| Bodies declared in the class | Parameter |
+| Bodies declared in the class | Type parameter |
 |---|---|
 | None | [`()`][rustdoc-unit] |
-| One type | That type |
-| One type plus a status that carries a payload but no body | [`Option<Type>`][rustdoc-option] |
-| Several types | An untagged payload union such as `ErrorOrProblem` |
-| Several types plus a status that carries a payload but no body | `Option<Union>` |
+| One type `T` | `T` |
+| One type `T`, plus a status in that class that carries a payload slot with no body | [`Option<T>`][rustdoc-option] |
+| Multiple types | An untagged payload union such as `ErrorOrProblem` |
+| Multiple types, plus a status in that class that carries a payload slot with no body | `Option<Union>` |
 
-A payload union is an enum that can hold one of several body types. For example,
-`showPetById` answers `404` with a `Problem` and its `4XX` and `default` responses with
-an `Error` , so its `Failure` is `ErrorOrProblem` . Operations that declare the same set
-of body types share that union definition. If no status uses one of the response enum's
-type parameters, the generator omits that parameter. If a schema already uses the name
-`ApiResponse` , the generator names the response enum `ApiResponseType` .
+For example, `showPetById` returns `Problem` on `404` and `Error` on `4XX` and
+`default`, so its `Failure` type is `ErrorOrProblem`. Operations that share the same
+set of body types reuse the same union enum.
 
 ### Response Headers
 
-Some operations return headers as well as a body. When any status in a response class
-declares headers, the class uses `WithHeaders<Headers, Body>` as its parameter.
-`Headers` is a generated struct with one field for each header declared across that
-class. `Body` is the type chosen using the table above.
-
-The wrapper keeps the headers and body together. The generator adds it beside the
-response enum only when at least one response declares headers. If a schema already uses
-the name `WithHeaders` , the generated name gets a numeric suffix:
+When any status in a response class declares response headers, that class wraps its
+body in `WithHeaders<Headers, Body>`, emitted alongside `ApiResponse` (with a numeric
+suffix if a schema already uses the name `WithHeaders`):
 
 ```rust
 /// A response body together with the headers its response declares.
@@ -316,24 +438,29 @@ pub struct WithHeaders<Headers, Body> {
 }
 ```
 
-A header field is optional unless every status in its class marks it as required. If an
-optional header is missing or can't be parsed, its value is `None` . For a list of
-values, one invalid element makes the whole list `None` . A missing or invalid required
-response header causes `parse_response` to return an error.
+`Headers` is a generated struct containing one field per declared header across that
+class, named after its headers (such as `XNextHeaders` or `ETagAndXCacheHeaders`,
+reused by operations with the same header set and suffixed on collision). Even a
+bodyless status like `204` can carry headers, in which case its `WithHeaders.body` is
+`()` or `Option<...>`.
 
-Operations with the same header fields share a header struct. The generator names that
-struct after its headers, as in `XNextHeaders` or `ETagAndXCacheHeaders` , and adds a
-numeric suffix if the name is already in use. A status without a body can still carry
-headers: its variant then holds a `WithHeaders` value whose body is [`()`][rustdoc-unit]
-or an [`Option`][rustdoc-option] .
+A header field is optional unless *every* status in that response class marks it
+required. On the client:
 
-The generator ignores `Content-Type` entries in response header definitions. A header
-without a schema uses [`String`][rustdoc-string] . Enums used in headers implement
-[`FromStr`][rustdoc-from-str] for both client and server output, and response headers
-receive name constants in the same way as request headers.
+- A missing or unparseable optional header becomes `None`.
+- For a comma-separated list header, empty items and surrounding whitespace are ignored
+  (so an empty header becomes an empty list), while any invalid item turns the whole
+  optional list into `None`.
+- A missing or unparseable required response header causes `parse_response()` to return
+  an error.
 
-For example, generating the whole petstore client produces this response enum and, for
-the pagination headers of `listPets` , this header struct:
+`Content-Type` entries under OpenAPI response `headers` are ignored. Headers without a
+schema default to [`String`][rustdoc-string]. Enums used in response headers implement
+[`FromStr`][rustdoc-from-str] in both client and server output, and custom response
+headers get `http::HeaderName` constants alongside request headers.
+
+Here is the `ApiResponse` enum and the pagination header struct for `listPets` from the
+full petstore client:
 
 ```rust
 /// Response enum shared by every operation.
@@ -382,231 +509,97 @@ pub struct XNextAndXTotalCountAndXRequestIdHeaders {
 }
 ```
 
-A status is a unit variant only when no operation declares a body or headers for it. No
-petstore operation returns a `204` body, but `describePets` declares an `Allow` header
-on its `204` response, so `NoContent` carries a `Value` . `NotModified` has neither, so
-it's a unit variant.
-
-The `listPets` operation returns
-`ApiResponse<WithHeaders<XNextAndXTotalCountAndXRequestIdHeaders, Pets>, Error>` . The
-client decodes that value from an HTTP response, and the server constructs it to send a
-response. See [Reading Responses](./client-generation.md#reading-responses) and
+Notice why `NoContent` carries `Value` while `NotModified` is a unit variant: no
+petstore operation sends a `204` body, but `describePets` declares an `Allow` header on
+its `204` response, whereas `304` has neither a body nor headers anywhere in the spec.
+Meanwhile, `listPets` returns
+`ApiResponse<WithHeaders<XNextAndXTotalCountAndXRequestIdHeaders, Pets>, Error>` on
+both the client and the server. See
+[Reading Responses](./client-generation.md#reading-responses) and
 [Returning Responses](./server-generation.md#returning-responses) for examples.
 
 ### Response Media Types
 
-Each status declares its body under a media type, and that media type decides the body's
-Rust type:
+Each declared status maps its media type to a Rust body type:
 
-| Media type | Body type |
+| Declared media type | Rust body type |
 |---|---|
-| JSON, including `+json` types such as `application/problem+json` | The type generated from the schema |
-| `text/*`, such as `text/plain` | [`String`][rustdoc-string] |
-| A binary type, such as `image/png` or `application/octet-stream` | [`Vec<u8>`][rustdoc-vec] |
-| `text/event-stream` | A stream of events, described below |
+| JSON, including `+json` types such as `application/problem+json` | The generated schema type |
+| `text/*`, such as `text/plain` | [`String`][rustdoc-string] (or parsed via `FromStr` / formatted via `Display` for types with a text representation) |
+| Binary types, such as `image/png` or `application/octet-stream` | [`Vec<u8>`][rustdoc-vec] (or `reqwest::Body` on a client with [`--raw-body`](./generation-options.md#raw-response-bodies)) |
+| `text/event-stream` | An event stream; see [Server-Sent Events](#server-sent-events) |
 
-For a text response, the client keeps string and byte bodies unchanged. It parses other
-types through `FromStr` when they have a text representation; the server uses `Display`
-to write those values. Objects and other types without a text representation are encoded
-and decoded as JSON.
+For text responses, string and byte bodies stay untouched. Other types that have a text
+representation are parsed on the client through `FromStr` (trimming leading and
+trailing whitespace first) and written on the server through `Display`. Objects and
+other types without a text representation are encoded and decoded as JSON.
 
-For example, `getPetCard` returns its kennel card as `text/plain` , so it returns
-`ApiResponse<String, Problem>` . `getPetPhoto` returns `image/png` and produces
-`ApiResponse<Vec<u8>, Problem>` , or `ApiResponse<reqwest::Body, Problem>` in a client
-generated with [`--raw-body`](./generation-options.md#raw-response-bodies). Both declare
-their `404` body as `application/problem+json` , which decodes into the `Problem` struct.
+For instance, `getPetCard` returns `ApiResponse<String, Problem>` (`text/plain` on
+`200`, `application/problem+json` on `404`), while `getPetPhoto` returns
+`ApiResponse<Vec<u8>, Problem>` (or `ApiResponse<reqwest::Body, Problem>` with
+`--raw-body`).
 
-The client uses the status and `Content-Type` to choose a decoder. It ignores media type
-parameters such as `charset` when matching. These rules determine whether a response
-matches the declaration:
+When decoding a response on the client, `oas3-gen` matches the status code first: exact
+status before a range like `4XX`, and ranges before `default`, regardless of the order
+they appear in the specification. It then matches the response's `Content-Type`
+(ignoring parameters like `charset`) using these rules:
 
-- A JSON or XML media type accepts any type of that syntax, so a status that
-  declares `application/json` also reads `application/problem+json`.
-- Any other media type accepts itself, and a range such as `image/*` accepts
-  each of its subtypes.
-- Wildcards also accept the concrete media type a generated server chooses:
-  a JSON type for JSON data, `application/octet-stream` for bytes, or
-  `text/plain` for text.
-- A binary declaration can accept JSON when its body requires JSON decoding,
-  as with an error object declared as `application/octet-stream`. This
-  fallback applies only if the status has no JSON declaration and doesn't
-  declare the same body under a text type. Those declarations take precedence.
-- A status that declares no body reads any response.
+- A status with no declared body accepts any response.
+- Any JSON or XML media type matches any subtype of that same syntax (so
+  `application/json` also accepts `application/problem+json`).
+- Other concrete media types match themselves, and ranges like `image/*` match any of
+  their subtypes.
+- Wildcards also match the concrete media type a generated server emits: JSON for JSON
+  values, `application/octet-stream` for raw bytes, and `text/plain` for text.
+- If a status declares a binary media type for an object that requires JSON decoding
+  (such as an error struct under `application/octet-stream`), the client also accepts
+  JSON, provided that status doesn't already declare a JSON media type or the same body
+  under a text media type.
 
-When a status declares a body, a missing or unmatched `Content-Type` returns `Other` .
-An exact status takes precedence over a range such as `4XX` , which in turn takes
-precedence over `default` . The declaration order doesn't affect that choice. For
-example, an HTML `404` page returns `Other` when the `404` declaration requires a JSON
-`Problem` ; the client doesn't try the `4XX` body as a fallback.
+If a status declares a body and the response arrives with a missing or unmatched
+`Content-Type`, the client returns `ApiResponse::Other` instead of falling through to a
+broader status range. For example, an HTML `404` page returns `Other` when `404`
+expects JSON `Problem`, rather than falling back to `4XX`.
 
-[Reading Responses](./client-generation.md#reading-responses) shows how the client
-decodes these bodies, and
-[Returning Responses](./server-generation.md#returning-responses) shows how the server
-sends them.
+See [Reading Responses](./client-generation.md#reading-responses) and
+[Returning Responses](./server-generation.md#returning-responses) for how both sides
+handle media types in practice.
 
-A `text/event-stream` response delivers Server-Sent Events. The client reads it as
+### Server-Sent Events
+
+A `text/event-stream` response delivers a stream of Server-Sent Events instead of one
+response body. When the response schema describes a single event payload `T` (as in
+`streamPetVitals` with `VitalsReading`), the client receives
 `oas3_gen_support::EventStream<oas3_gen_support::SseFrame<T>>` and the server returns
-`futures::stream::BoxStream<'static, T>` , where `T` is the type of one event's data.
-The petstore's `streamPetVitals` operation streams `VitalsReading` values this way. When
-the schema describes the whole event, with properties drawn from `data` , `event` , `id`
-, and `retry` , it's a frame type: the client reads it as an alias of `SseFrame` , the
-server sends it as one complete Axum event, and the stream carries that type itself. In
-a payload union, a stream member is named after its item type with a `Stream` suffix,
-such as `ContentResponseOrAssistantEventFrameStream` . See
-[Reading Server-Sent Events](./client-generation.md#reading-server-sent-events) for the
-client side and
-[Streaming Server-Sent Events](./server-generation.md#streaming-server-sent-events) for
-the server side.
+`futures::stream::BoxStream<'static, T>`.
 
-## Multipart Form Bodies
+When the schema models an entire SSE frame (an object with `data` whose properties are
+drawn exclusively from `data`, `event`, `id`, and `retry`), `oas3-gen` treats it as a
+frame type: the client aliases `SseFrame` with the declared `data` and `event` types,
+the server converts each item into a full Axum SSE event, and the stream yields that
+frame type directly. Inside a payload union, a stream member takes its item type's name
+with a `Stream` suffix, such as `ContentResponseOrAssistantEventFrameStream`.
 
-A `multipart/form-data` body uses a struct in `types.rs` . The client sends its
-properties as separate parts, and the server reads those parts back into the struct.
-Each part has the property's name and an encoding chosen from its schema and the
-operation's `encoding` map.
-
-Let's start with a body that uploads files next to a few text fields. The petstore's
-`submitIntakeForm` operation sends the `IntakeForm` schema as `multipart/form-data` .
-Here it is, trimmed to four of its properties and the requirements on them:
-
-```json
-"IntakeForm": {
-  "type": "object",
-  "description": "A shelter intake form",
-  "required": ["name", "attachments"],
-  "properties": {
-    "name": { "type": "string" },
-    "file": {
-      "anyOf": [{ "type": "string", "format": "binary" }, { "type": "null" }],
-      "description": "The previous owner's records"
-    },
-    "attachments": { "type": "array", "items": { "type": "string", "format": "binary" } },
-    "quality": { "$ref": "#/components/schemas/CoatQuality" }
-  }
-}
-```
-
-The generator produces a struct with `name: String` , `file: Option<Vec<u8>>` ,
-`attachments: Vec<Vec<u8>>` , and `quality: Option<CoatQuality>` . The full schema also
-has base64 text, numbers, dates, nested objects, and maps, and the operation's
-`encoding` map changes how several of them are sent. The tables below describe those
-encodings. See
-[Sending Multipart Bodies](./client-generation.md#sending-multipart-bodies) and
-[Receiving Multipart Bodies](./server-generation.md#receiving-multipart-bodies) for the
-code that writes and reads them.
-
-### Choosing the Part for Each Property
-
-The following table shows how the generator encodes each kind of property when the media
-type has no `encoding` entry for it:
-
-| Property schema | Part sent |
-|---|---|
-| `type: string` with `format: binary` | A file part labelled `application/octet-stream`, carrying the raw bytes |
-| No `type` at all, such as `{}` | A file part, because OpenAPI 3.1 reads an untyped multipart property as raw binary |
-| `type: string`, or a string `enum` | A text part holding the string |
-| `type: string` with `format: byte` | A text part holding the base64 text |
-| `type: integer`, `number`, `boolean`, or an integer `enum` | A text part holding the value, such as `3` or `true` |
-| `format: date`, `date-time`, `time`, or `uuid` | A text part holding the serialized value, such as `2026-10-07T16:42:52Z` |
-| `type: object`, a `$ref` to one, or a discriminated `oneOf` | An `application/json` part |
-| An untagged `anyOf` or `oneOf`, or a schema such as `additionalProperties: true` | A text part when the value is a string, and an `application/json` part otherwise |
-| `type: array` | One part per item, each encoded by the rules above |
-| `additionalProperties` | One part per entry, named by its key |
-
-An untyped property is generated as [`Vec<u8>`][rustdoc-vec] in a multipart body, and
-`items: {}` produces `Vec<Vec<u8>>` . This lets an array carry several files under one
-part name. The petstore's `uploadMedia` operation uses both forms: its untyped `cover`
-property becomes `Option<Vec<u8>>` , and its `file` property, an array with `items: {}`
-, becomes `Option<Vec<Vec<u8>>>` . This mapping applies only to schemas used exclusively
-as multipart bodies. If the same schema is also a JSON response or another schema's
-property, the field stays [`serde_json::Value`][rustdoc-serde-json-value] , so its JSON
-form doesn't change, and the generator warns.
-
-A value whose type depends on the data, such as an untagged union, goes as JSON unless
-it's a string. That way a server can tell the string `"5"` from the number `5` .
-
-### Encoding Objects
-
-Each entry in a media type's `encoding` map is an OpenAPI *Encoding Object*. It changes
-how one property is sent. Its `contentType` field sets the media type of that property's
-parts:
-
-- When the field lists several media types, such as `image/png, image/jpeg`,
-  the generator uses the first one, because a part can carry only one. It warns
-  when it labels every file with the first type of a list.
-- A wildcard such as `image/*` describes a range rather than a type a client
-  can send, so the generator skips it, falls back to the default, and warns.
-  `IntakeForm` labels its `thumbnail` file this way, so the file is sent as
-  `application/octet-stream`.
-- A JSON media type serializes the value as JSON. A string property with
-  `contentType: application/json` is therefore sent as `"hello"`, quotes
-  included.
-- Objects are always serialized as JSON. When `contentType` names a non-JSON
-  type for an object, such as `application/xml`, the part keeps
-  `application/json`, and the generator warns.
-- Rust strings are UTF-8, so a `charset` other than UTF-8 on a text part
-  becomes `charset=utf-8`, with a warning.
-
-The `style` , `explode` , and `allowReserved` fields switch a property to the
-serialization used for query parameters. When any of them is present, `contentType` is
-ignored for text values, and values aren't percent-encoded. File properties keep their
-file parts. The following table applies to struct and map properties:
-
-| Property | Encoding | Parts sent |
-|---|---|---|
-| Array | `explode: true` (the default for `form`) | One part per item |
-| Array | `explode: false` | One part, with items joined by `,`, a space, or `\|` for `form`, `spaceDelimited`, or `pipeDelimited` |
-| Object | `style: deepObject` | One part per member, named `property[member]` |
-| Object | `style: form`, `explode: true` | One part per member, named by the member |
-| Object | `style: form`, `explode: false` | One part of alternating names and values, such as `min,1,max,5` |
-
-`IntakeForm` uses several of these rows. Its `ids` array is `pipeDelimited` with
-`explode: false` , `filter` uses `deepObject` , `range` uses `form` with
-`explode: false` , and `extras` uses `form` with `explode: true` .
-
-This serialization has no way to escape its delimiters. An item that contains the
-delimiter, such as `a,b` in a comma-joined array, arrives as two items. A `style` value
-that `multipart/form-data` doesn't support, such as `matrix` , falls back to `form` with
-a warning.
-
-An Encoding Object can also declare `headers` for a part. The generated client doesn't
-send part headers, and the generated server doesn't expose them. Part headers are
-optional unless a header sets `required: true` , so the generator warns about each
-required one.
-
-### Generation Warnings
-
-The generator also warns about specifications it can't follow exactly:
-
-- An `encoding` entry names a property the body schema doesn't have.
-- The body schema isn't an object with properties, such as a top-level
-  `oneOf`. Its parts come from its JSON form, so binary values aren't sent as
-  files.
-- The media type is another `multipart` subtype, such as `multipart/mixed`.
-  The client sends `multipart/form-data`.
-- A property name contains a double quote or a line break, which a part header
-  can't carry.
-- An array holds nested arrays, whose inner arrays are sent as JSON text.
-
-The parser the generator uses doesn't keep a schema's `contentEncoding` , so a
-`type: string` property with `contentEncoding: base64` is sent as a plain text part
-rather than labelled `application/octet-stream` .
+Walk through both sides in
+[Reading Server-Sent Events](./client-generation.md#reading-server-sent-events) and
+[Streaming Server-Sent Events](./server-generation.md#streaming-server-sent-events).
 
 [reference-deprecated]: https://doc.rust-lang.org/reference/attributes/diagnostics.html#the-deprecated-attribute
 [rustdoc-clone]: https://doc.rust-lang.org/std/clone/trait.Clone.html
-[rustdoc-cookie]: https://docs.rs/cookie/0.18.2/cookie/
+[rustdoc-cookie]: https://docs.rs/cookie/0.18.4/cookie/
 [rustdoc-debug]: https://doc.rust-lang.org/std/fmt/trait.Debug.html
 [rustdoc-display]: https://doc.rust-lang.org/std/fmt/trait.Display.html
 [rustdoc-expose-secret]: https://docs.rs/secrecy/0.10.3/secrecy/trait.ExposeSecret.html
 [rustdoc-from-str]: https://doc.rust-lang.org/std/str/trait.FromStr.html
-[rustdoc-http-status]: https://docs.rs/http/1.5.0/http/status/struct.StatusCode.html
+[rustdoc-http-header-name]: https://docs.rs/http/1.6.0/http/header/struct.HeaderName.html
+[rustdoc-http-header-value]: https://docs.rs/http/1.6.0/http/header/struct.HeaderValue.html
+[rustdoc-http-status]: https://docs.rs/http/1.6.0/http/status/struct.StatusCode.html
 [rustdoc-option]: https://doc.rust-lang.org/std/option/enum.Option.html
 [rustdoc-partial-eq]: https://doc.rust-lang.org/std/cmp/trait.PartialEq.html
 [rustdoc-reqwest-response]: https://docs.rs/reqwest/0.13.5/reqwest/struct.Response.html
 [rustdoc-secret-string]: https://docs.rs/secrecy/0.10.3/secrecy/type.SecretString.html
-[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.151/serde_json/enum.Value.html
-[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.229/serde/trait.Serialize.html
+[rustdoc-serde-json-value]: https://docs.rs/serde_json/1.0.157/serde_json/enum.Value.html
+[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.230/serde/trait.Serialize.html
 [rustdoc-string]: https://doc.rust-lang.org/std/string/struct.String.html
 [rustdoc-unit]: https://doc.rust-lang.org/std/primitive.unit.html
 [rustdoc-vec]: https://doc.rust-lang.org/std/vec/struct.Vec.html
-[rustdoc-http-header-value]: https://docs.rs/http/1.5.0/http/header/struct.HeaderValue.html

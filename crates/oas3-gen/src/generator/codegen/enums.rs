@@ -499,11 +499,17 @@ impl ToTokens for FromStrImplFragment<'_> {
       } else {
         quote! { s }
       };
-      let expected = self.0.variants.iter().map(VariantDef::serde_name).join(", ");
+      let unlisted = if let Some(fallback) = self.0.fallback_variant() {
+        let fallback = &fallback.name;
+        quote! { Ok(Self::#fallback) }
+      } else {
+        let expected = self.0.variants.iter().map(VariantDef::serde_name).join(", ");
+        quote! { Err(format!("unknown variant '{}', expected one of: {}", s, #expected)) }
+      };
       quote! {
         match #subject {
           #(#arms)*
-          _ => Err(format!("unknown variant '{}', expected one of: {}", s, #expected)),
+          _ => #unlisted,
         }
       }
     };
@@ -522,6 +528,9 @@ impl ToTokens for FromStrImplFragment<'_> {
   }
 }
 
+/// `Deserialize` for a case-insensitive string enum. It reads a string and hands it to the
+/// enum's `FromStr`, or to `From<String>` when the enum is non-exhaustive, so JSON and text
+/// select the same variant.
 #[derive(Clone, Copy, Debug)]
 pub struct CaseInsensitiveDeserializeImplFragment<'a>(&'a EnumDef);
 
@@ -538,20 +547,9 @@ impl ToTokens for CaseInsensitiveDeserializeImplFragment<'_> {
     let body = if self.0.non_exhaustive {
       quote! { String::deserialize(deserializer).map(Self::from) }
     } else {
-      let arms = WireValueArmFragment::for_enum(self.0);
-      let fallback_arm = if let Some(fallback) = self.0.fallback_variant() {
-        let fallback = &fallback.name;
-        quote! { _ => Ok(Self::#fallback), }
-      } else {
-        let serde_names = self.0.variants.iter().map(VariantDef::serde_name);
-        quote! { _ => Err(serde::de::Error::unknown_variant(&s, &[ #(#serde_names),* ])), }
-      };
       quote! {
         let s = String::deserialize(deserializer)?;
-        match s.to_ascii_lowercase().as_str() {
-          #(#arms)*
-          #fallback_arm
-        }
+        s.parse().map_err(serde::de::Error::custom)
       }
     };
 

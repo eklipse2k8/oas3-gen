@@ -1,45 +1,48 @@
 # Client Generation
 
-Client generation creates a `reqwest` client and the request and response types for an
-API. We'll generate the petstore client, configure its credentials, and call an
-operation. Later sections cover request bodies, response decoding, and event streams.
+In this chapter, we'll generate a Rust HTTP client from an OpenAPI specification and
+walk through using it in an application. We'll start by choosing an output layout,
+creating a client, and attaching credentials. From there, we'll build requests, send
+request bodies, decode responses, stream binary downloads and Server-Sent Events, and
+finish by narrowing or renaming what gets generated.
 
-The commands run from a checkout of this repository and use the petstore fixture,
-`fixtures/petstore.json` . If you installed the tool, replace `cargo run --` with
-`oas3-gen` and supply the path to your document. Rust excerpts assume you've imported
-the generated types. Put snippets that use `?` in a function returning
-[`anyhow::Result`][rustdoc-anyhow-result] , and use an async function for calls that
-contain `.await` .
+The commands below run from a checkout of this repository using the petstore fixture,
+`fixtures/petstore.json`. If you installed the binary, replace `cargo run --` with
+`oas3-gen` and pass the path to your own specification. Rust snippets assume you've
+imported the generated types. Place snippets that use `?` inside a function returning
+[`anyhow::Result`][rustdoc-anyhow-result], and place calls with `.await` inside an
+`async` function.
 
 - [Client Generation](#client-generation)
   - [Choosing the Output Layout](#choosing-the-output-layout)
     - [Generating a Separate Crate](#generating-a-separate-crate)
   - [Creating a Client](#creating-a-client)
+    - [Using a Custom HTTP Client](#using-a-custom-http-client)
   - [Sending Credentials](#sending-credentials)
     - [Bearer Tokens](#bearer-tokens)
     - [Cookie Keys](#cookie-keys)
-    - [Using a Custom HTTP Client](#using-a-custom-http-client)
     - [Keeping Keys Out of Logs](#keeping-keys-out-of-logs)
   - [Making a Request](#making-a-request)
     - [Query Arrays](#query-arrays)
     - [Cookie Parameters](#cookie-parameters)
+    - [Deprecated Operations](#deprecated-operations)
   - [Sending Request Bodies](#sending-request-bodies)
     - [Sending Multipart Bodies](#sending-multipart-bodies)
   - [Reading Responses](#reading-responses)
-    - [Missing and Null Fields](#missing-and-null-fields)
-    - [Constant Properties](#constant-properties)
     - [Rejections from a Generated Server](#rejections-from-a-generated-server)
     - [Decoding a Response from Your Own Transport](#decoding-a-response-from-your-own-transport)
     - [Streaming Binary Bodies](#streaming-binary-bodies)
   - [Reading Server-Sent Events](#reading-server-sent-events)
     - [Reading Whole Frames](#reading-whole-frames)
     - [Ending and Resuming a Stream](#ending-and-resuming-a-stream)
-  - [Deprecated Operations](#deprecated-operations)
   - [Choosing Operations and Names](#choosing-operations-and-names)
 
 ## Choosing the Output Layout
 
-The `client` mode puts the client and its types in one file:
+`oas3-gen` gives you three layouts for client code: a single file, a module directory
+inside an existing crate, or a standalone crate with its own `Cargo.toml`.
+
+The `client` mode writes both the client and its types into a single file:
 
 ```bash
 cargo run -- generate client \
@@ -47,12 +50,14 @@ cargo run -- generate client \
   --enable-builders
 ```
 
-Here, `--enable-builders` adds the request builders we'll use below. The client's name
-comes from the document's title, `Petstore` , so the generated client is
-`PetstoreClient`. To choose a different name, add `--api-name`, as
-[Choosing Operations and Names](#choosing-operations-and-names) shows.
+Passing `--enable-builders` adds the request builders we'll use throughout this
+chapter. The client struct takes its name from the specification's `info.title`,
+`Petstore`, producing `PetstoreClient`. If you'd prefer a different name, pass
+`--api-name`, as shown in
+[Choosing Operations and Names](#choosing-operations-and-names).
 
-Use `client-mod` if you'd like to keep the client and types in separate files:
+For larger APIs, splitting types and client methods across separate files keeps the
+generated code easier to read. Switch to `client-mod` and give `-o` a directory:
 
 ```bash
 cargo run -- generate client-mod \
@@ -60,7 +65,7 @@ cargo run -- generate client-mod \
   --enable-builders
 ```
 
-The output directory contains three files:
+That creates three files:
 
 ```text
 src/api/
@@ -69,7 +74,7 @@ src/api/
 └── client.rs
 ```
 
-The `mod.rs` file declares both modules and re-exports their items:
+The generated `mod.rs` declares both submodules and re-exports their items:
 
 ```rust
 mod types;
@@ -78,15 +83,16 @@ pub use types::*;
 pub use client::*;
 ```
 
-To include this directory in your application, declare `mod api;` in your crate root.
-You'll also need the dependencies referenced by the generated code, which
-[Dependencies](./generation-options.md#dependencies) lists.
+To use this module in your project, add `mod api;` to your crate root and add the
+crates referenced by the generated code to your `Cargo.toml`.
+[Dependencies](./generation-options.md#dependencies) lists which crates the generator
+uses and when each one is needed.
 
 ### Generating a Separate Crate
 
-If you'd prefer a separate crate with its own manifest, add `--workspace` and use a
-crate directory as the output path. Let's generate the petstore client as a crate in
-`petstore-api`:
+If you'd rather isolate the generated client in its own crate with a managed
+`Cargo.toml`, add `--workspace` to `client-mod` and point `-o` at the crate directory.
+Let's generate the petstore client in `petstore-api`:
 
 ```bash
 cargo run -- generate client-mod \
@@ -94,7 +100,7 @@ cargo run -- generate client-mod \
   --enable-builders --workspace
 ```
 
-The generated directory has this structure:
+Now the directory looks like a standard Cargo library crate:
 
 ```text
 petstore-api/
@@ -105,13 +111,13 @@ petstore-api/
     └── client.rs
 ```
 
-The `src/lib.rs` file takes the place of `mod.rs` as the library root, so you can build
-`petstore-api` as a crate. The package takes its name from the output directory;
-[Crate Name](./generation-options.md#crate-name) explains how the generator converts a
-directory name into a package name.
+Here, `src/lib.rs` replaces `mod.rs` as the library root. The package name comes from
+the output directory name; [Crate Name](./generation-options.md#crate-name) explains
+how directory names are sanitized into Cargo package names.
 
-The manifest declares the package and the dependencies its generated code uses. This is
-the petstore client's manifest, shown without its banner:
+The generated `Cargo.toml` declares the package metadata and only the dependencies that
+the generated source actually references. Here is what the petstore client produces
+(omitting the generated header comment):
 
 ```toml
 [package]
@@ -140,171 +146,196 @@ uuid = { version = "1.28", features = ["serde"] }
 validator = { version = "0.21", features = ["derive", "indexmap"] }
 ```
 
-The description comes from the document's `info.title`, `Petstore`, and the `bon` entry
-comes from `--enable-builders`. The dependency list for your API may differ;
-[Dependencies](./generation-options.md#dependencies) explains when the generator
-declares each crate. The package version starts at `0.0.0`; pass
-[`--module-version`](./generation-options.md#generated-manifest) to set another.
+The description comes from `info.title` (`Petstore`), and `bon` appears because we
+passed `--enable-builders`. Your own API may need fewer dependencies; see
+[Dependencies](./generation-options.md#dependencies) for the full table. The crate
+version defaults to `0.0.0`, which you can override with
+[`--module-version`](./generation-options.md#generated-manifest).
 
-The generator rewrites `Cargo.toml` on every run and adds a banner identifying it as
-generated output. Put code that needs its own dependencies in a separate crate so that
-regenerating the API doesn't overwrite your changes.
+`oas3-gen` overwrites `Cargo.toml` every time you regenerate the crate. Put your
+application code and extra dependencies in a separate crate that depends on this one so
+regenerating the API never clobbers your edits.
 
-The manifest declares a plain `[package]` with no `[workspace]` table, so the crate
-builds standalone and can also be added to an existing workspace:
+Because the generated manifest has no `[workspace]` table, you can build `petstore-api`
+on its own or add it to an existing Cargo workspace:
 
 ```toml
 [workspace]
 members = ["crates/*", "petstore-api"]
 ```
 
-To use the generated crate from another crate, add a path dependency to that crate's
-`Cargo.toml`:
+Then depend on it by path from your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
 petstore-api = { path = "../petstore-api" }
 ```
 
-Keep the default [`--visibility public`](./generation-options.md#visibility) for a
-crate other code depends on. `crate` and `file` visibility restrict the re-exports in
-`lib.rs`, so other crates can't access those re-exported items.
+Leave [`--visibility public`](./generation-options.md#visibility) at its default when
+other crates will depend on the generated crate. Setting visibility to `crate` or
+`file` restricts the re-exports in `lib.rs`, preventing external crates from using
+them.
 
 ## Creating a Client
 
-The client stores a [`reqwest::Client`][rustdoc-reqwest-client] and a
-[`reqwest::Url`][rustdoc-reqwest-url] for the base URL. You can call `new()` to use the
-first URL in the document's `servers` list, `https://api.petstore.example/v3` . To
-choose a different endpoint, such as one of the petstore's regional deployments, call
-`with_base_url()` :
+Now that we have generated client code, let's construct a `PetstoreClient`. The struct
+holds a [`reqwest::Client`][rustdoc-reqwest-client] and a base
+[`reqwest::Url`][rustdoc-reqwest-url].
+
+Calling `PetstoreClient::new()` points the client at the first entry in the
+specification's `servers` list (`https://api.petstore.example/v3`). To target another
+environment, such as a staging or regional endpoint, call `with_base_url()`:
 
 ```rust
 let client = PetstoreClient::with_base_url("https://eu-central.api.petstore.example/v3")?;
 ```
 
-This constructor returns a [`Result`][rustdoc-result] because parsing the URL or
-building the HTTP client can fail. Replace the example URL with the API endpoint you
-want to call.
+`with_base_url()` returns a [`Result`][rustdoc-result] because parsing the URL or
+building the underlying HTTP client can fail. Substitute the URL of the server you want
+to call.
 
-If your application already has a configured `reqwest::Client` , pass it to
-`PetstoreClient::with_client(base_url, http_client)` . For clients that use cookie API
-keys, you'll also need to connect the generated cookie store, as shown in
-[Using a Custom HTTP Client](#using-a-custom-http-client) .
+### Using a Custom HTTP Client
+
+Often you'll want to configure timeouts, default headers, TLS settings, or proxies on
+the underlying `reqwest::Client`. Build that client first and pass it to
+`with_client()`:
+
+```rust
+use std::time::Duration;
+
+let http_client = reqwest::Client::builder()
+    .timeout(Duration::from_secs(30))
+    .build()?;
+
+let client = PetstoreClient::with_client("https://api.petstore.example/v3", http_client)?;
+```
+
+There's one catch if your API uses [cookie API keys](#cookie-keys). Because
+`with_client()` receives a `reqwest::Client` that is already built, it can't wire the
+generated client's `cookies` store into it. To customize the HTTP client and keep
+cookie authentication working, construct `PetstoreClient` first, attach its `cookies`
+store to your [`reqwest::ClientBuilder`][rustdoc-reqwest-client-builder], and assign
+the rebuilt HTTP client to `api.client`:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+let mut api = PetstoreClient::with_base_url("https://api.petstore.example/v3")?;
+api.client = reqwest::Client::builder()
+    .timeout(Duration::from_secs(30))
+    .cookie_provider(Arc::clone(&api.cookies))
+    .build()?;
+```
+
+Sharing the store through [`Arc`][rustdoc-arc] ensures that cookies added with the
+generated setters (such as `with_session_cookie()`) are sent by your custom HTTP
+client.
 
 ## Sending Credentials
 
-For operations with `apiKey` or bearer security schemes, the client provides methods to
-set credentials. See [Security Schemes](./http.md#security-schemes) for how schemes and
-requirements are declared.
+When operations declare `apiKey` or bearer security schemes, `oas3-gen` generates
+fields and builder-style setter methods on the client struct for every supported scheme
+those operations use. See [Security Schemes](./http.md#security-schemes) for how
+OpenAPI declares schemes and requirements.
 
-The petstore's top-level `security` requires a header key named `ApiKeyAuth` , so most
-operations accept it. Individual operations also accept a query key named `QueryKey` , a
-cookie key named `SessionCookie` , a bearer token named `BearerAuth` , and an `apiKey`
-scheme named `TokenAuth` that travels in the `Authorization` header. To configure the
-header key, read it from your application's environment and pass it to the generated
-setter:
+In the petstore specification, top-level `security` requires a header key named
+`ApiKeyAuth`, so most operations accept it. Individual operations also accept a query
+key (`QueryKey`), a cookie key (`SessionCookie`), a bearer token (`BearerAuth`), and an
+`apiKey` scheme sent in the `Authorization` header (`TokenAuth`).
+
+Let's read the API key from the environment and attach it to a client:
 
 ```rust
 let api_key = std::env::var("API_KEY")?;
 let client = PetstoreClient::new().with_api_key_auth(api_key);
 ```
 
-The client stores header keys as [`http::HeaderValue`][rustdoc-http-header-value] values
-marked sensitive, and query keys and bearer tokens as
-[`secrecy::SecretString`][rustdoc-secret-string] values, each wrapped in
-[`Option`][rustdoc-option] . A header key setter leaves the key unset when it's empty or
-isn't a valid header value. The client gets one field and setter for each supported
-scheme used by the selected operations. Names come from the scheme: `ApiKeyAuth` becomes
-`api_key_auth` and `with_api_key_auth()` . If a name collides with another field,
-including `client` or `base_url` , the generator adds a numeric suffix. Schemes the
-generator doesn't support, such as the petstore's `BasicAuth` and `PetstoreOAuth` ,
-don't get a setter.
+Each field and setter name comes from the security scheme's name, so `ApiKeyAuth`
+becomes `api_key_auth` and `with_api_key_auth()`. If a name would collide with another
+field on the client (including `client` or `base_url`), the generator adds a numeric
+suffix. Schemes `oas3-gen` doesn't generate credentials for, such as the petstore's
+`BasicAuth` and `PetstoreOAuth`, don't get fields or setters.
 
-Each method attaches the configured header keys, query keys, and bearer tokens that its
-operation accepts. It doesn't check whether you've supplied all the required
-credentials. An unset key is omitted from the request, and a generated server rejects it
-as described in
-[Rejections from a Generated Server](#rejections-from-a-generated-server) .
+Internally, each credential is stored inside an [`Option`][rustdoc-option]. Header keys
+are stored as [`http::HeaderValue`][rustdoc-http-header-value] values marked sensitive;
+if you pass an empty string or characters that aren't valid in an HTTP header, the
+setter leaves the field as `None`. Query keys and bearer tokens are stored as
+[`secrecy::SecretString`][rustdoc-secret-string] values.
+
+When you call an operation, its method attaches whichever configured credentials that
+operation accepts. It doesn't check up front whether you've configured every required
+key. If you leave a required credential unset, the client omits it from the HTTP
+request, and the server rejects the call.
+[Rejections from a Generated Server](#rejections-from-a-generated-server) shows what
+that looks like when talking to an `oas3-gen` server.
 
 ### Bearer Tokens
 
-A bearer scheme gets a field and setter, like a header key. The petstore's `BearerAuth`
-scheme produces `with_bearer_auth()` :
+Bearer token schemes get a field and setter like header keys do. The petstore's
+`BearerAuth` scheme generates `with_bearer_auth()`:
 
 ```rust
 let token = std::env::var("STAFF_TOKEN")?;
 let client = PetstoreClient::new().with_bearer_auth(token);
 ```
 
-Pass the token by itself, without the `Bearer` prefix. For an operation that accepts the
-scheme, such as `revokeApiKey` , the client method calls
-[`reqwest::RequestBuilder::bearer_auth()`][rustdoc-reqwest-bearer-auth] . That method
-sends the token in an `Authorization: Bearer <token>` header and marks the header value
-as sensitive.
+Pass the raw token without a leading `Bearer ` prefix. When you call an operation that
+accepts the scheme (such as `revokeApiKey`), the generated method calls
+[`reqwest::RequestBuilder::bearer_auth()`][rustdoc-reqwest-bearer-auth], which writes
+`Authorization: Bearer <token>` and marks the header value as sensitive.
 
-A request carries one `Authorization` header. When an operation accepts more than one
-credential that travels in it, such as a bearer token and an `apiKey` scheme named
-`Authorization` , the client sends only one of them: of the credentials you've
-configured, the scheme declared last wins. The petstore's `listAuditEvents` accepts
-`BearerAuth` or `TokenAuth` , and `TokenAuth` is declared later, so a client with both
-set sends the `TokenAuth` key.
+Because an HTTP request carries one `Authorization` header, an operation that accepts
+multiple credentials in that header can only send one of them. When you have more than
+one configured, the scheme declared last in the specification wins. For example,
+`listAuditEvents` accepts `BearerAuth` or `TokenAuth`, and `TokenAuth` is declared
+later, so a client with both set sends `TokenAuth`.
 
 ### Cookie Keys
 
-Cookie keys use a shared
-[`reqwest_cookie_store::CookieStoreMutex`][rustdoc-cookie-store] in the client's
-`cookies` field. The `new()` and `with_base_url()` constructors attach that store to the
-underlying [`reqwest::Client`][rustdoc-reqwest-client] . To add the petstore's session
-cookie, call its setter:
+Cookie API keys live in a shared
+[`reqwest_cookie_store::CookieStoreMutex`][rustdoc-cookie-store] stored in the client's
+`cookies` field. Both `new()` and `with_base_url()` register that store with the
+underlying `reqwest::Client`. To configure the petstore's session cookie, call its
+setter:
 
 ```rust
 let session_key = std::env::var("SESSION_KEY")?;
 let client = PetstoreClient::new().with_session_cookie(session_key);
 ```
 
-The setter inserts a cookie named `session` for the base URL and sends your key as it
-is, without percent-encoding, so a key with `/` , `=` , `:` , or `@` reaches the server
-unchanged. A generated server percent-decodes cookie values, so a key containing an
-escape such as `%41` arrives there as `A` . A key with a space or a semicolon can't be
-sent in a `Cookie` header. Reqwest then sends the cookie on requests that match its
-scope, including requests to operations that don't declare that scheme. The store also
-retains cookies received from the server. Clones of the generated client share the
-store, so setting a cookie key on a clone changes the store used by the original client
-too.
+This inserts a cookie named `session` scoped to your base URL. Three details affect how
+cookie keys travel:
 
-### Using a Custom HTTP Client
+- The setter stores your key verbatim without percent-encoding, so characters such as
+  `/`, `=`, `:`, and `@` reach the server unchanged. Spaces and semicolons can't appear
+  in a `Cookie` header value. A generated `oas3-gen` server percent-decodes cookie
+  values, so a key containing an escape sequence like `%41` arrives there as `A`.
+- Reqwest automatically sends cookies from its store on every request matching the
+  cookie's scope, even to operations that don't declare that security scheme, and it
+  also stores `Set-Cookie` headers returned by the server.
+- Clones of `PetstoreClient` share the same cookie store, so calling
+  `with_session_cookie()` on a clone updates the cookies for the original client as
+  well.
 
-`with_client()` accepts an HTTP client that's already built, so it can't attach the
-generated cookie store to it. To configure your own client with cookie support, build it
-with the generated store and assign it to `client` :
-
-```rust
-use std::sync::Arc;
-
-let mut api = PetstoreClient::with_base_url("https://api.petstore.example/v3")?;
-api.client = reqwest::Client::builder()
-    .cookie_provider(Arc::clone(&api.cookies))
-    .build()?;
-
-let api = api.with_session_cookie(std::env::var("SESSION_KEY")?);
-```
-
-The [`Arc`][rustdoc-arc] lets `api` and its HTTP client share the same store. Add any
-other configuration to the [`reqwest::ClientBuilder`][rustdoc-reqwest-client-builder]
-before calling `build()` .
+If you're also customizing the underlying `reqwest::Client`, see
+[Using a Custom HTTP Client](#using-a-custom-http-client) to make sure the store stays
+attached.
 
 ### Keeping Keys Out of Logs
 
-Formatting a generated client with `{:?}` hides its stored credentials. Sensitive
-`HeaderValue` s print as `Sensitive` , and
-[`SecretString`][rustdoc-secret-string] redacts query keys and bearer tokens. The cookie store is omitted. See [Keeping Keys Out of Logs](./http.md#keeping-keys-out-of-logs)
-for the secret type's behavior when you explicitly read a key.
+Formatting a generated client with `{:?}` won't leak its stored credentials. Sensitive
+`HeaderValue` fields print as `Sensitive`, [`SecretString`][rustdoc-secret-string]
+fields print as `[REDACTED]`, and the `cookies` store is omitted from debug output. See
+[Keeping Keys Out of Logs](./http.md#keeping-keys-out-of-logs) for how `SecretString`
+behaves when you inspect a key directly.
 
 ## Making a Request
 
-Each operation has a request type. Path, query, header, and cookie parameters are
-grouped into nested structs. With builders enabled, setters assemble those structs for
-you. Let's request a pet by its ID:
+With a client ready, let's call an operation. Every operation has a dedicated request
+struct that groups its path, query, header, and cookie parameters into nested structs.
+With `--enable-builders` enabled, you don't need to assemble those nested structs by
+hand. Let's fetch a pet by ID:
 
 ```rust
 let pet_id = uuid::Uuid::parse_str("0192f0c1-7a6e-7c4e-9d2a-5b1e8f3c2a10")?;
@@ -316,22 +347,23 @@ let request = ShowPetByIdRequest::builder()
 let response = client.show_pet_by_id(request).await?;
 ```
 
-The `petId` path parameter has `format: uuid` , so its setter takes a
-[`uuid::Uuid`][rustdoc-uuid] . We haven't called the setter for the optional
-`If-None-Match` header, so the request leaves it out.
+Because `petId` declares `format: uuid`, its setter accepts a
+[`uuid::Uuid`][rustdoc-uuid]. We left out the optional `If-None-Match` header, so the
+request omits it.
 
-The builder checks the request's generated validation constraints. The client method
-also validates the request before constructing and sending the HTTP request. If
-validation, transport, or response decoding fails, the method returns an error through
-its outer [`anyhow::Result`][rustdoc-anyhow-result] .
+Calling `build()` runs the request's generated validation checks, and calling
+`client.show_pet_by_id(request)` validates the request again before sending it. Any
+validation, network, or response-decoding failure is returned through the method's
+outer [`anyhow::Result`][rustdoc-anyhow-result].
 
-You can also construct requests with struct literals. The
-[Builder Pattern](./builders.md) chapter compares both forms and explains which checks
-happen during compilation and which happen at runtime.
+If you prefer struct literals over builders, the [Builder Pattern](./builders.md)
+chapter compares both styles side by side and explains which errors happen at compile
+time versus runtime.
 
-Every HTTP method that OpenAPI allows gets a client method, including `HEAD` , `OPTIONS`
-, and `TRACE` . For example, the petstore's `describePets` operation is `OPTIONS /pets`
-, and its `204` response lists the allowed methods in an `Allow` header:
+`oas3-gen` generates a method for every HTTP method OpenAPI supports, including `HEAD`,
+`OPTIONS`, and `TRACE`. For example, the petstore's `describePets` operation is
+`OPTIONS /pets`, and its `204` response reports the allowed methods in an `Allow`
+header:
 
 ```rust
 if let ApiResponse::NoContent(WithHeaders { headers, .. }) =
@@ -343,9 +375,8 @@ if let ApiResponse::NoContent(WithHeaders { headers, .. }) =
 
 ### Query Arrays
 
-When a query parameter is an array, the client sends it according to the parameter's
-`style` and `explode` fields. The petstore's `searchPets` operation has both kinds. This
-excerpt shows two of its parameters:
+How an array query parameter appears on the wire depends on its OpenAPI `style` and
+`explode` settings. The petstore's `searchPets` operation demonstrates both forms:
 
 ```json
 {
@@ -362,7 +393,7 @@ excerpt shows two of its parameters:
 }
 ```
 
-Let's search for pets with two tags and two coat colors:
+Let's search for golden retrievers matching two tags and two coat colors:
 
 ```rust
 let request = SearchPetsRequest::builder()
@@ -374,32 +405,31 @@ let request = SearchPetsRequest::builder()
 let response = client.search_pets(request).await?;
 ```
 
-The client sends this query string:
+The client encodes those parameters as:
 
 ```text
 q=golden+retriever&colors=gold%7Ccream&tags=calm&tags=shy
 ```
 
-The `tags` parameter doesn't set `style` or `explode` , so it uses OpenAPI's default for
-query parameters, `form` with `explode: true` . The client sends one `tags=` pair per
-item. The `colors` parameter sets `explode: false` , so its items are joined with the
-`pipeDelimited` separator into one value, `gold|cream` , which is percent-encoded as
-`gold%7Ccream` .
+Look closely at the difference between `tags` and `colors`. Because `tags` doesn't set
+`style` or `explode`, it uses OpenAPI's query default (`form` with `explode: true`),
+sending one `tags=` pair per item. Meanwhile, `colors` sets `explode: false` with
+`pipeDelimited`, so its items are joined into `gold|cream` and percent-encoded as
+`gold%7Ccream`.
 
-The client serializes the query struct with [`serde_html_form`][rustdoc-serde-html-form]
-. It omits parameters set to `None` and accepts scalars or arrays of scalars. If the
-untyped `filter` parameter contains a JSON object or nested array, the method returns an
-error before sending the request.
+Query structs are serialized with [`serde_html_form`][rustdoc-serde-html-form]. Any
+field set to `None` is omitted, and values must be scalars or arrays of scalars. If an
+untyped query parameter (like `searchPets`'s `filter`) holds a JSON object or nested
+array, the client method returns an error before sending the request.
 
-The client percent-encodes reserved characters such as `/` , including when a parameter
-sets `allowReserved` . The petstore's `q` parameter sets that flag, but it doesn't
-change the generated request.
+Note also that the client always percent-encodes reserved characters such as `/`, even
+when a parameter sets `allowReserved: true` (as `searchPets`'s `q` parameter does).
 
 ### Cookie Parameters
 
-Cookie parameters have setters like any other parameter. The petstore's `getPetCard`
-operation accepts a `cardTheme` cookie and a `recentlyViewed` list of pet IDs. Here,
-`first_viewed` and `second_viewed` are two more [`uuid::Uuid`][rustdoc-uuid] values:
+Operation cookie parameters have setters like query and header parameters. The petstore's `getPetCard` operation accepts an optional `cardTheme` enum and a
+`recentlyViewed` list of pet IDs. Assuming `first_viewed` and `second_viewed` are
+[`uuid::Uuid`][rustdoc-uuid] values:
 
 ```rust
 let request = GetPetCardRequest::builder()
@@ -411,43 +441,68 @@ let request = GetPetCardRequest::builder()
 let response = client.get_pet_card(request).await?;
 ```
 
-The client sends both cookies in one `Cookie` header:
+That request sends both parameters in a single `Cookie` header:
 
 ```text
 cardTheme=dark; recentlyViewed=0192f0c1-7a6e-7c4e-9d2a-5b1e8f3c2a11%2C0192f0c1-7a6e-7c4e-9d2a-5b1e8f3c2a12
 ```
 
-The client joins array items with commas, then uses the [`cookie`][rustdoc-cookie] crate
-to percent-encode each value, including the commas. It omits optional cookie parameters
-that you haven't set.
+Array elements are joined with commas, and each cookie value is percent-encoded using
+the [`cookie`][rustdoc-cookie] crate (so the separating commas become `%2C`). Optional
+cookie parameters left as `None` aren't sent.
 
-Cookies from the client's store, such as a [cookie key](#cookie-keys) , follow the
-operation's parameters in the same header: `cardTheme=dark; session=...` . If both
-supply the same name, the parameter takes precedence. A stored cookie is still sent when
-you leave the corresponding parameter unset.
+If the client also has cookies in its store, such as a [cookie API key](#cookie-keys),
+they follow the operation's parameters in the same header (`cardTheme=dark; session=...`).
+When a parameter and a stored cookie share the same name, the explicit parameter takes
+precedence; if you leave that parameter unset, the stored cookie is still sent.
+
+### Deprecated Operations
+
+An operation marked `deprecated: true` in the specification is still generated, but its
+client method carries Rust's [`#[deprecated]`][rust-deprecated] attribute so calling it
+triggers a compiler warning. In the petstore, `listCats` has been replaced by
+`listPets`:
+
+```rust
+/// List cats
+///
+/// Superseded by `listPets` with `x-only: cat`.
+///
+/// * Path: `GET /cats`
+#[deprecated]
+pub async fn list_cats(
+    &self,
+    request: ListCatsRequest,
+) -> anyhow::Result<ApiResponse<WithHeaders<XNextHeaders, Cats>, Error>> {
+```
+
+The method continues to work as normal, and the operation's description (copied into
+the doc comment) usually points to its replacement. While migrating your code, you can
+silence the warning on a specific caller with `#[allow(deprecated)]`.
 
 ## Sending Request Bodies
 
-When an operation declares a request body, its request type has a `body` field, and the
-builder has a `body()` setter. The client sends the body in the media type the operation
-declares and sets `Content-Type` to match:
+When an operation declares a request body, its request struct includes a `body` field
+and a `body()` builder setter. The client serializes that body according to the media
+type the operation declares and sets `Content-Type` to match:
 
 | Declared media type | How the client sends the body |
 |---|---|
-| `application/json` | As JSON, with `Content-Type: application/json` |
-| A `+json` type, such as `application/merge-patch+json` | As JSON, with the declared `Content-Type` |
-| `application/x-www-form-urlencoded` | As form fields |
-| `text/*`, such as `text/plain` | As text, with the declared `Content-Type` |
-| A binary type, such as `image/png` | As raw bytes, with the declared `Content-Type` |
-| A wildcard, such as `*/*` or `image/*` | In the body's own kind: JSON as `application/json`, text as `text/plain`, bytes as `application/octet-stream` |
-| `multipart/form-data` | As parts; see [Sending Multipart Bodies](#sending-multipart-bodies) |
+| `application/json` | JSON, with `Content-Type: application/json` |
+| A `+json` type, such as `application/merge-patch+json` | JSON, with the declared `Content-Type` |
+| `application/x-www-form-urlencoded` | URL-encoded form fields |
+| `text/*`, such as `text/plain` | UTF-8 text, with the declared `Content-Type` |
+| A binary type, such as `image/png` | Raw bytes, with the declared `Content-Type` |
+| A wildcard, such as `*/*` or `image/*` | Based on the body's kind: JSON as `application/json`, text as `text/plain`, bytes as `application/octet-stream` |
+| `multipart/form-data` | Separate multipart parts; see [Sending Multipart Bodies](#sending-multipart-bodies) |
 
-A `charset` parameter other than UTF-8 on a text or JSON body is replaced with
-`charset=utf-8` , because the client sends that text as UTF-8. A binary body carries no
-charset, so its `charset` parameter is dropped.
+Because Rust strings are UTF-8, any non-UTF-8 `charset` parameter on a text or JSON
+media type is rewritten to `charset=utf-8`. Binary bodies don't carry a charset, so any
+`charset` parameter on them is dropped.
 
-For example, the petstore's `updatePet` operation takes a JSON merge patch. Its
-`update_pet()` method sets the declared media type and then serializes the body:
+Take the petstore's `updatePet` operation, which accepts a JSON merge patch. This
+excerpt from `client.rs` shows how `update_pet()` sets the declared `Content-Type`
+before serializing the body:
 
 ```rust
 let mut req_builder = self
@@ -457,13 +512,13 @@ let mut req_builder = self
     .json(&request.body);
 ```
 
-In this excerpt from `client.rs` , optional patch fields use [`Option`][rustdoc-option]
-. Serialization omits fields set to `None` , so this client can't send `null` to clear a
-nullable field such as `nickname` .
+Keep one limitation in mind with JSON merge patches: optional fields in `PetPatch` use
+[`Option`][rustdoc-option] and are skipped when `None`, so this client can't emit an
+explicit JSON `null` to clear a nullable field like `nickname`.
 
-A body whose schema is a primitive, such as a string, keeps that schema's constraints.
-The petstore's `setPetNotes` operation declares a `text/plain` body with
-`maxLength: 2000` , so the generated request validates the body like any other field:
+Primitive request bodies keep their schema validation constraints too. The petstore's
+`setPetNotes` operation takes a `text/plain` body with `maxLength: 2000`, so
+`SetPetNotesRequest` validates the string like any other struct field:
 
 ```rust
 let request = SetPetNotesRequest::builder()
@@ -474,20 +529,19 @@ let request = SetPetNotesRequest::builder()
 let response = client.set_pet_notes(request).await?;
 ```
 
-The client sends the notes as `text/plain` . Notes longer than 2,000 characters make
-`build()` return a validation error, and the client method checks the same constraint
-before sending.
+If the string is longer than 2,000 characters, `build()` returns a validation error
+immediately, and `set_pet_notes()` checks the same constraint before sending.
 
 ### Sending Multipart Bodies
 
-When an operation's request body uses `multipart/form-data` , the client method sends
-the body struct as a form with one or more parts per property.
-[Multipart Form Bodies](./http.md#multipart-form-bodies) describes which part each
-property becomes. The example below shows how the client builds the form.
+Operations that accept `multipart/form-data` still take a generated body struct, and
+the client method turns each property into one or more multipart parts.
+[Multipart Form Bodies](./http.md#multipart-form-bodies) gives the full table of how
+every schema type and OpenAPI `encoding` entry maps to parts.
 
-The petstore's `submitIntakeForm` operation takes an `IntakeForm` body with `name` ,
-`file` , `attachments` , and `quality` fields, among others. Its `submit_intake_form()`
-method moves each field into a [`reqwest::multipart::Form`][rustdoc-reqwest-form] :
+Here's what the generated `submit_intake_form()` method does for four fields of the
+petstore's `IntakeForm` (`name`, `file`, `attachments`, and `quality`), trimmed from
+`client.rs`:
 
 ```rust
 let body = request.body;
@@ -517,31 +571,36 @@ if let Some(value) = body.quality {
 req_builder = req_builder.multipart(form);
 ```
 
-This is an excerpt from the generated `client.rs` , trimmed to those four fields. A
-binary field becomes a file part with a filename, which is how servers such as FastAPI
-tell an uploaded file from a text field. The filename is the property name because the
-specification doesn't name the file. An array sends one part per item under the same
-name, and a `None` field sends no part at all. The bytes move into the part rather than
-being copied. Part names are sent as raw UTF-8, as browsers send them, so the form's
-`résumé` property keeps its name.
+Notice a few helpful details in how this [`reqwest::multipart::Form`][rustdoc-reqwest-form]
+is assembled:
 
-When the multipart body itself is optional, as in the petstore's `uploadMedia`
-operation, the request's `body` field is an [`Option`][rustdoc-option] . A `None` body
-sends a request with no body and no `Content-Type` . A body whose fields are all unset
-still sends an empty `multipart/form-data` body.
+- Binary fields become file parts with a filename (using the property name, since
+  OpenAPI doesn't carry an uploaded filename). Servers like FastAPI use the presence of
+  a filename to distinguish uploaded files from text fields.
+- Array fields send one part per element under the same part name, and `None` fields
+  are skipped.
+- The bytes are moved into each `Part` rather than copied.
+- `.percent_encode_noop()` sends part names as raw UTF-8, matching browser behavior, so
+  the form's `résumé` property keeps its original name.
+
+When the entire multipart body is optional (as in `uploadMedia`), `request.body` is an
+[`Option`][rustdoc-option]. Passing `None` sends a request with no body and no
+`Content-Type` header. Passing `Some(...)` with every field left unset still sends an
+empty `multipart/form-data` body.
 
 ## Reading Responses
 
-`ApiResponse` represents a decoded HTTP response. Its variants identify statuses, and
-its type parameters hold the operation's success and failure payloads. For example, a
-declared `404` response can decode successfully into an `ApiResponse` variant. A
-transport or decoding failure returns an error through the method's outer `Result` .
+Every client method returns `anyhow::Result<ApiResponse<Value, Failure>>`. The outer
+`Result` reports problems before you have a valid response: validation failures,
+network errors, or a body that fails to decode according to the specification. Inside
+`Ok(...)`, `ApiResponse` represents the HTTP status the server actually sent, including
+declared error statuses like `404`.
 
-For `show_pet_by_id` , the success payload contains both a pet and response headers. Its
-failures use two schemas: the `404` response returns a `Problem` , while the `4XX` range
-and the `default` response return an `Error` . The generator combines them in the
-payload union `ErrorOrProblem` . We can match the `response` returned by
-`show_pet_by_id()` in [Making a Request](#making-a-request) :
+Let's look at the `response` we got from `client.show_pet_by_id(request).await?` in
+[Making a Request](#making-a-request). That operation returns both a `Pet` and response
+headers on `200`, `304` with no body, a `Problem` on `404`, and an `Error` on `4XX` or
+`default`. Because the failure class uses two schemas, `oas3-gen` combines them into a
+payload union named `ErrorOrProblem`:
 
 ```rust
 match response {
@@ -561,25 +620,29 @@ match response {
 }
 ```
 
-The `Ok` arm gives us the body and headers separately. `NotModified` is the `304`
-response, which has no body. `ClientError` represents the `4XX` range and `Unknown` the
-`default` response; both carry the status that arrived. The wildcard arm covers the
-remaining variants because operations share one response enum, including variants that
-this operation doesn't return.
+Here's what each arm handles:
 
-The client decodes each body in the media type its status declares. For example,
-`get_pet_card()` returns its `text/plain` kennel card as `ApiResponse<String, Problem>`
-, and `get_pet_photo()` returns its `image/png` photo as `ApiResponse<Vec<u8>, Problem>`
-. See [Response Media Types](./http.md#response-media-types) . To read a binary body as it
-arrives instead of all at once, see [Streaming Binary Bodies](#streaming-binary-bodies).
+- `Ok` unpacks `WithHeaders` into the response `headers` and the decoded `Pet`.
+- `NotModified` is a unit variant because `304` has neither a body nor declared headers.
+- `ClientError` covers the `4XX` range and `Unknown` covers `default`; both carry the
+  exact `http::StatusCode` returned by the server alongside the decoded payload.
+- The wildcard arm catches the remaining `ApiResponse` variants because all operations
+  share one response enum, including status variants that `show_pet_by_id()` won't
+  produce.
 
-A response that the document doesn't describe comes back as `ApiResponse::Other` ,
-holding the unread [`reqwest::Response`][rustdoc-reqwest-response] . That includes a
-status the operation doesn't declare, such as `405 Method Not Allowed` . It also
-includes a declared status under a media type the status doesn't declare, such as an
-empty `text/html` `404` page from a proxy where `showPetById` promises a JSON `Problem`
-. The method returns these responses as values rather than errors, so you can still read
-the status, headers, and body:
+Each status decodes its body according to its declared media type. For instance,
+`get_pet_card()` returns `ApiResponse<String, Problem>` for its `text/plain` body, and
+`get_pet_photo()` returns `ApiResponse<Vec<u8>, Problem>` for its `image/png` photo.
+See [Response Media Types](./http.md#response-media-types) for the full matching rules,
+or [Streaming Binary Bodies](#streaming-binary-bodies) below if you want to stream
+large binary responses instead of buffering them in memory.
+
+What happens when the server replies with something the specification didn't promise,
+such as an undeclared status like `405 Method Not Allowed`, or a declared `404`
+carrying an HTML proxy page instead of the declared JSON `Problem`? Rather than failing with a decode
+error, the client returns `ApiResponse::Other` wrapping the unread
+[`reqwest::Response`][rustdoc-reqwest-response]. That way you can still inspect the
+status, headers, and raw body yourself:
 
 ```rust
 if let ApiResponse::Other(response) = response {
@@ -589,98 +652,55 @@ if let ApiResponse::Other(response) = response {
 }
 ```
 
-The method returns an error when the request fails, or when a response the document
-describes can't be decoded as described.
+Response headers follow a similar pattern. An optional response header becomes `None`
+when it's missing or fails to parse (and in a list header, one invalid item makes the
+whole header `None`). A missing or unparseable required header makes decoding return an
+error. See [Responses](./http.md#responses) for the complete rules on response classes,
+payload unions, and header structs.
 
-An optional response header becomes `None` when it's absent or can't be parsed. For a
-list header, one invalid element makes the whole value `None` . A missing or invalid
-required header causes decoding to return an error. See [Responses](./http.md#responses)
-for how the generator chooses payload types, combines headers, and represents undeclared
-statuses.
-
-### Missing and Null Fields
-
-A struct whose schema gives any property a `default` or a `const` has
-`#[serde(default)]` , so a missing field takes its value from the struct's `Default`
-implementation, as [Field Defaults](./schema-types.md#field-defaults) describes. The
-client also reads `null` in such a struct's required fields. Each required field without
-a `default` of its own gets a `serde_with::DefaultOnNull` adapter, which reads `null` as
-the field type's default:
-
-```rust
-#[serde_with::serde_as]
-#[serde(default)]
-pub struct Order {
-    /* ... */
-    #[serde_as(as = "serde_with::DefaultOnNull")]
-    #[serde(rename = "petId")]
-    pub pet_id: uuid::Uuid,
-    /* ... */
-}
-```
-
-Both `"petId": null` and an omitted `petId` give `pet_id` the nil UUID. When a field
-already has an adapter, `DefaultOnNull` wraps it; for example,
-`serde_with::DefaultOnNull<serde_with::base64::Base64>` . A field with its own `default`
-or `const` still rejects `null` .
-
-### Constant Properties
-
-A property with a `const` , or with an `enum` that lists a single value, has that one
-value as its default. The client reads the property from the response like any other
-field, so it keeps the value the server sends. The optional `object` property of
-`ChatPreference` becomes:
-
-```rust
-pub struct ChatPreference {
-    /* ... */
-    #[default(Some("chat.preference".to_string()))]
-    pub object: Option<String>,
-    /* ... */
-}
-```
-
-If the response omits `object` , deserialization uses the constant from
-`#[default(...)]` . If the response supplies a different value, deserialization keeps
-it. The constant sets a default; it doesn't validate the received value.
+When decoding JSON responses, note two schema-level behaviors covered in
+[Schemas and Types](./schema-types.md): structs that carry defaults also read `null` in
+their required fields as defaults on client types (see
+[Missing and Null Fields](./schema-types.md#missing-and-null-fields)), and `const`
+properties act as defaults without rejecting other values the server sends (see
+[Constant Properties](./schema-types.md#constant-properties)).
 
 ### Rejections from a Generated Server
 
-A generated server answers some requests before its service runs. Missing credentials
-receive `401` , and malformed headers or bodies receive `400` . Each of these responses
-carries a `text/plain` reason rather than a body from the document's error schemas; see
-[Returning Responses](./server-generation.md#returning-responses) . The client decodes a
-body only under a media type that its status declares, so unless the status declares a
-plain-text body or no body at all, the method returns `ApiResponse::Other` with the
-unread response.
+If your client talks to a server generated by `oas3-gen`, keep one interaction in mind.
+The generated server rejects missing credentials with `401` and malformed headers,
+cookies, or bodies with `400` before your service code runs, sending a `text/plain`
+explanation rather than the operation's JSON error schema (see
+[Returning Responses](./server-generation.md#returning-responses)).
 
-For example, calling `list_api_keys()` without setting the `ApiKeyAuth` key sends a
-request that a generated server rejects with `401` . Although `listApiKeys` declares a
-JSON `Error` body for `401` , the method returns `ApiResponse::Other` rather than
-`ApiResponse::Unauthorized` , and the response's text names the missing credential. Set
-the required credentials before calling an operation. The service's own `401` responses,
-such as one for a key it doesn't recognize, use the declared body and decode normally.
+Because the client only decodes a body when its `Content-Type` matches what the status
+declares, those early rejections arrive as `ApiResponse::Other` unless that status
+declares `text/plain` or no body. For example, calling `list_api_keys()` without
+configuring `ApiKeyAuth` gets a plain-text `401` from a generated server. Even though
+`listApiKeys` declares a JSON `Error` for `401`, the client returns `ApiResponse::Other`
+whose body names the missing credential. Once your client sets the required key, any
+`401` returned by the service itself (for an unrecognized key, say) uses the declared
+JSON body and decodes into `ApiResponse::Unauthorized` as expected.
 
 ### Decoding a Response from Your Own Transport
 
-Client request types also provide a `parse_response()` associated function. If you send
-the HTTP request yourself, you can pass the resulting
-[`reqwest::Response`][rustdoc-reqwest-response] to the same decoder the generated client
-uses:
+If you send HTTP requests through your own `reqwest` pipeline, you can still reuse the
+generated response decoder. Every client request struct exposes a `parse_response()`
+associated function that takes a [`reqwest::Response`][rustdoc-reqwest-response]:
 
 ```rust
 let response = ShowPetByIdRequest::parse_response(http_response).await?;
 ```
 
-Here, `http_response` is the response you've already received. The decoder reads
-declared headers before decoding the body and returns the operation's `ApiResponse`
-type.
+`parse_response()` parses any declared response headers, decodes the body according to
+the operation's rules, and returns the exact same `ApiResponse` type as the generated
+client method.
 
 ### Streaming Binary Bodies
 
-By default, the client reads each binary response body into a [`Vec<u8>`][rustdoc-vec]
-before it returns. For bodies you don't want to hold in memory all at once, such as
-large files, add `--raw-body` when you generate the client:
+By default, the client buffers every binary response body into a
+[`Vec<u8>`][rustdoc-vec] before returning. When an API serves large files or downloads
+you'd rather stream directly to disk, pass `--raw-body` during generation:
 
 ```bash
 cargo run -- generate client-mod \
@@ -688,14 +708,13 @@ cargo run -- generate client-mod \
   --enable-builders --raw-body
 ```
 
-The client now returns those bodies unread as a
-[`reqwest::Body`][rustdoc-reqwest-body], and your code reads each one as it arrives. The
-flag applies to every response body the client would otherwise read into a `Vec<u8>`:
-binary media types such as `image/png`, and text media types whose schema has
-`format: binary`. It doesn't change JSON, text, or event-stream responses, or request
-bodies.
+With `--raw-body`, the client leaves binary response bodies unread and hands you a
+[`reqwest::Body`][rustdoc-reqwest-body] instead. This affects every response body that
+would otherwise decode into `Vec<u8>`: binary media types like `image/png`, plus text
+media types whose schema declares `format: binary`. JSON, text, event-stream responses,
+and request bodies aren't changed.
 
-Here's how the signature of `get_pet_photo()` changes:
+Here's how `get_pet_photo()`'s return type changes:
 
 ```rust
 pub async fn get_pet_photo(
@@ -706,12 +725,11 @@ pub async fn get_pet_photo(
 }
 ```
 
-`reqwest::Body` implements [`http_body::Body`][rustdoc-http-body], so its `size_hint()`
-reports the body's length when the response states it up front.
-[`BodyDataStream`][rustdoc-http-body-util-body-data-stream] turns the body into a stream
-of chunks. This example writes the photo from a `get_pet_photo()` response to a file one
-chunk at a time, using the `futures`, `http-body`, `http-body-util`, and `tokio` crates
-from your own `Cargo.toml`:
+Because `reqwest::Body` implements [`http_body::Body`][rustdoc-http-body], you can
+check `size_hint().exact()` for a known `Content-Length` and wrap the body in
+[`BodyDataStream`][rustdoc-http-body-util-body-data-stream] to read it chunk by chunk.
+The following example writes a pet photo straight to disk (add `futures`, `http-body`,
+`http-body-util`, and `tokio` to your application's `Cargo.toml`):
 
 ```rust
 use futures::StreamExt as _;
@@ -728,34 +746,42 @@ if let ApiResponse::Ok(body) = response {
 }
 ```
 
-The size is `None` when the length isn't known before the body arrives, as with a
-chunked response. `BodyDataStream` skips trailers, the header fields a server can send
-after the body; [`BodyStream`][rustdoc-http-body-util-body-stream] yields them as frames
-alongside the data.
+For chunked responses where the total length isn't known ahead of time,
+`size_hint().exact()` returns `None`. `BodyDataStream` discards HTTP trailers (headers
+sent after the body); if you need trailers too, use
+[`BodyStream`][rustdoc-http-body-util-body-stream] instead.
 
-A payload union that holds a raw body, such as `PetOrReqwestBody`, derives `Debug` but
-not `Clone`, because a `reqwest::Body` can't be cloned.
+One side effect to note: because `reqwest::Body` does not implement `Clone`, any
+payload union that contains a raw body (such as `PetOrReqwestBody`) derives `Debug` but
+not `Clone`.
 
 ## Reading Server-Sent Events
 
-Some operations send a stream of events rather than one body. OpenAPI describes this
-with a `text/event-stream` response, the media type of [Server-Sent Events][mdn-sse]
-(SSE), and the response's schema describes one event. The petstore's `streamPetVitals`
-operation streams `VitalsReading` events, so its client method returns
-`ApiResponse<oas3_gen_support::EventStream<oas3_gen_support::SseFrame<VitalsReading>>, ()>`
-.
+Some endpoints stream updates over a single HTTP connection instead of returning one
+body. OpenAPI models this with a `text/event-stream` response, the media type of
+[Server-Sent Events][mdn-sse] (SSE), where the schema describes a single event.
 
-`EventStream` is a [`Stream`][rustdoc-futures-stream] whose items are
-`Result<SseFrame<VitalsReading>, DiagnosticsError>` . Each `SseFrame` contains one
-received event. Its accessors return:
+In the petstore, `streamPetVitals` streams `VitalsReading` events, so the generated
+method returns:
 
-- `data()`: the event data decoded from JSON.
-- `event()`: the event name.
-- `id()`: the last event ID set by the stream.
-- `retry()`: the most recent reconnection delay requested by the stream.
+```text
+ApiResponse<oas3_gen_support::EventStream<oas3_gen_support::SseFrame<VitalsReading>>, ()>
+```
 
-The stream creates these read-only frames. To print readings as they arrive, iterate
-over them:
+`EventStream` implements [`futures::Stream`][rustdoc-futures-stream], yielding
+`Result<SseFrame<VitalsReading>, DiagnosticsError>` as events arrive. Each read-only
+`SseFrame` gives you access to the fields of one event:
+
+- `data()` returns the decoded JSON payload (or call `into_data()` to take ownership of
+  it when you don't need the rest of the frame).
+- `event()` returns the event name, if one was sent.
+- `id()` returns the last event ID set by the stream.
+- `retry()` returns the latest reconnection delay requested by the stream.
+
+Let's open the stream and print each heart-rate reading as it arrives. Because
+[`StreamExt::next()`][rustdoc-futures-stream-ext] comes from the `futures` crate (which
+isn't in the generated client's own dependencies), add `futures` to your application's
+`Cargo.toml`:
 
 ```rust
 use futures::StreamExt;
@@ -775,31 +801,31 @@ while let Some(reading) = readings.next().await {
 }
 ```
 
-The `stream_pet_vitals()` method returns once the response headers arrive. The readings
-are decoded as the server sends them, and the loop ends when the server closes the
-stream. [`StreamExt::next()`][rustdoc-futures-stream-ext] comes from the `futures`
-crate, which the generated client manifest doesn't declare, so add `futures` to your own
-dependencies. When you only need the data, `SseFrame::into_data()` gives it to you
-without the rest of the frame.
+`stream_pet_vitals()` returns as soon as the response headers arrive, without waiting
+for the whole stream to finish. Each event is decoded on the fly, and the loop ends
+when the server closes the connection.
 
-An event whose data doesn't match `VitalsReading` yields a
-`DiagnosticsError::DeserializationError` whose `path` names the field under `data` that
-failed, such as `data.heartRateBpm` , and the stream continues with the next event. An
-event without data is skipped. If reading the response body fails, the stream yields
-`DiagnosticsError::BodyReadError` and then ends.
+If a single event's payload fails to deserialize into `VitalsReading`, the stream
+yields `Err(DiagnosticsError::DeserializationError { .. })` whose `path` pinpoints the
+failing field (such as `data.heartRateBpm`) and then keeps reading subsequent events.
+Events with no `data:` line are skipped. If reading the underlying HTTP response fails,
+the stream yields `DiagnosticsError::BodyReadError` and stops.
 
-The parser follows the [HTML standard's event-stream rules][whatwg-sse] . Lines can end
-with LF, CR, or CRLF, comment lines and unknown fields are ignored, a leading byte order
-mark is dropped, and invalid UTF-8 becomes U+FFFD. An event that the server cuts off
-before its closing blank line is never yielded.
+The SSE parser follows the [HTML standard's event-stream rules][whatwg-sse]: LF, CR, and
+CRLF line endings all work, comment lines and unknown fields are ignored, a leading
+UTF-8 BOM is stripped, invalid UTF-8 becomes U+FFFD, and a truncated event without its
+closing blank line is discarded.
 
 ### Reading Whole Frames
 
-Some response schemas describe an event's data and metadata together. When a
-`text/event-stream` schema is an object whose properties all come from `data` , `event`
-, `id` , and `retry` , with `data` among them, the generator treats it as a *frame
-type*. Speakeasy uses this convention, and OpenAPI 3.2 adopts it for event streams. The
-petstore's `streamAssistantMessage` streams a frame type:
+Sometimes an API's schema models the whole SSE frame (event name, ID, retry delay, and
+data) rather than the data payload alone. Speakeasy uses this pattern, and OpenAPI 3.2
+adopts it for event streams. When a `text/event-stream` object schema has `data` and
+draws all its properties from `data`, `event`, `id`, and `retry`, `oas3-gen` recognizes
+it as a *frame type*.
+
+The petstore's `streamAssistantMessage` uses a frame type named `AssistantEventFrame`
+(trimmed here to three event names):
 
 ```json
 "AssistantEventFrame": {
@@ -814,35 +840,34 @@ petstore's `streamAssistantMessage` streams a frame type:
 }
 ```
 
-The excerpt omits some event names. For this schema, the client generates an alias of
-`SseFrame` using the declared `data` and `event` types:
+For this schema, the client emits a type alias for `SseFrame` parameterized by the
+declared `data` and `event` types:
 
 ```rust
 pub type AssistantEventFrame = oas3_gen_support::SseFrame<Box<AssistantEvent>, AssistantEventFrameEvent>;
 ```
 
-Each part of the frame decodes like this:
+Each part of the frame decodes according to its schema:
 
-- `data` decodes as its own schema. A plain `string` keeps the frame's text as
-  it is. A string with `contentMediaType: application/json` and a
-  `contentSchema` decodes as that schema. Anything else, such as the
-  `AssistantEvent` reference here, decodes from JSON.
-- `event` decodes into its declared type, such as `AssistantEventFrameEvent`.
-  An unrecognized name produces a `DeserializationError` with `path: event`.
-  If the frame omits `event:`, its name is `message`. That name becomes `None`
-  when the property is optional. An event declared as a string or `const`
-  uses `String`, the default event type.
-- `id()` and `retry()` come from the stream, whatever types the `id` and
-  `retry` properties declare. A frame without an `id:` line keeps the last ID
-  the stream set, including one sent in a frame without data, as browsers
-  report it. `retry()` works the same way for the reconnection time.
+- `data` follows its own schema: a plain `string` stays raw text, a string with
+  `contentMediaType: application/json` and a `contentSchema` decodes into that schema,
+  and any other schema (like `AssistantEvent`) decodes from JSON.
+- `event` decodes into its declared type (`AssistantEventFrameEvent` here). An
+  unrecognized event name yields a `DeserializationError` with `path: event`. When an
+  SSE frame omits `event:`, its default name is `message` (or `None` if `event` is
+  optional in the schema). Plain strings and `const` events use the default `String`
+  event type.
+- `id()` and `retry()` reflect the stream's running state regardless of the types
+  declared on those properties. As browsers report it, a frame without an `id:` line
+  keeps the stream's last ID (even if that ID arrived on a data-less frame), and
+  `retry()` works the same way.
 
-A `text/event-stream` schema can also be a `oneOf` of frame types that each fix `event`
-to a constant. The petstore's `streamAssistantTokens` streams `AssistantTokenFrame` , a
-`oneOf` of `TokenFrame` and `UsageFrame` whose events are `token` and `usage` . The
-client generates an enum of the frames the members alias, `SseFrame<String>` and
-`SseFrame<Usage>` , and picks the member from the frame's event name. Let's print the
-tokens as they arrive and then the usage:
+You'll also see APIs that describe an event stream as a `oneOf` of frame types, where
+each branch pins `event` to a different constant. The petstore's
+`streamAssistantTokens` streams `AssistantTokenFrame`, a `oneOf` of `TokenFrame`
+(`event: "token"`) and `UsageFrame` (`event: "usage"`). On the client, that becomes an
+enum of the aliased frames (`SseFrame<String>` and `SseFrame<Usage>`), dispatched by
+the incoming `event:` name:
 
 ```rust
 use futures::StreamExt;
@@ -860,67 +885,50 @@ while let Some(frame) = frames.next().await {
 }
 ```
 
-A frame whose event name no member declares yields a `DeserializationError` whose `path`
-is `event` , and the stream continues with the next frame. A frame without an `event:`
-line goes to the member whose event is `message` , if there is one.
+If a frame arrives with an `event:` name that none of the variants declare, the stream
+yields a `DeserializationError` with `path: event` and continues to the next frame. A
+frame without an `event:` line routes to the variant whose constant is `message`, if
+one exists.
 
-A frame schema may also appear in a JSON body or as another schema's property. In that
-case, the client preserves the generated struct for those uses. The stream still reads
-`SseFrame<..>` values with the struct's `data` and `event` types. If another schema
-refers to a union of frame types, that union uses ordinary JSON event data instead of
-whole-frame decoding.
+Two structural notes apply when frame types are reused across an API:
 
-`streamAssistantMessage` answers `200` with either a `ContentResponse` document or the
-stream, so its payload is the union `ContentResponseOrAssistantEventFrameStream` . The
-stream member is named after its item type with a `Stream` suffix, and the response's
-`Content-Type` decides which member you receive.
+- If a frame schema is also used in a regular JSON body or another schema's property,
+  the client keeps the generated struct for JSON uses while still reading
+  `SseFrame<..>` values from the stream. If another schema references a *union* of
+  frame types, that union falls back to ordinary JSON event data instead of whole-frame
+  decoding.
+- When a single status code can return either JSON or an event stream, as
+  `streamAssistantMessage` does with `ContentResponse` and `AssistantEventFrame`, the
+  client generates a payload union (`ContentResponseOrAssistantEventFrameStream`) and
+  picks the variant from the response's `Content-Type`. Stream variants are named after
+  their item type with a `Stream` suffix.
 
 ### Ending and Resuming a Stream
 
-A `text/event-stream` media type can name the data that ends the stream with the
-`x-sse-sentinel` or `x-speakeasy-sse-sentinel` extension. When a media type declares
-both, `x-sse-sentinel` wins. `streamAssistantMessage` declares
-`x-speakeasy-sse-sentinel: "[DONE]"` , so its stream returns `None` when an event's data
-is `[DONE]` , and `streamAssistantTokens` declares `x-sse-sentinel: "[END]"` . The
-sentinel itself is never decoded, so it doesn't produce an error item. Without a
-sentinel, the stream ends when the server closes it.
+Some streaming APIs signal the end of a stream with a sentinel payload such as `[DONE]`
+before closing the HTTP connection. An operation can declare that marker on its
+`text/event-stream` media type using `x-sse-sentinel` or `x-speakeasy-sse-sentinel` (if
+both are present, `x-sse-sentinel` takes precedence).
 
-To resume an interrupted stream, wait for the delay from `EventStream::retry()` and send
-`EventStream::last_event_id()` to the server, for example in a `Last-Event-ID` header.
-These methods report the stream's current state, including updates from frames without
-data. A previously received frame's `id()` and `retry()` retain the state from when that
-frame arrived.
+In the petstore, `streamAssistantMessage` declares `x-speakeasy-sse-sentinel: "[DONE]"`
+and `streamAssistantTokens` declares `x-sse-sentinel: "[END]"`. When an event's data
+matches the sentinel, the stream immediately ends (yielding `None`) without trying to
+deserialize the sentinel itself. Without a sentinel extension, the stream runs until
+the server closes it.
 
-## Deprecated Operations
-
-When an operation sets `deprecated: true` , its client method carries Rust's
-[`#[deprecated]`][rust-deprecated] attribute, so code that calls it gets a compiler
-warning. The petstore's `listCats` operation has been superseded by `listPets` . This
-excerpt shows the start of its generated method:
-
-```rust
-/// List cats
-///
-/// Superseded by `listPets` with `x-only: cat`.
-///
-/// * Path: `GET /cats`
-#[deprecated]
-pub async fn list_cats(
-    &self,
-    request: ListCatsRequest,
-) -> anyhow::Result<ApiResponse<WithHeaders<XNextHeaders, Cats>, Error>> {
-```
-
-The method still sends the request. The operation's description, copied into the
-method's documentation, usually tells you what to use instead. To keep calling the
-method while you migrate, add `#[allow(deprecated)]` to the calling function.
+If a connection drops mid-stream and you want to reconnect, check `EventStream::retry()`
+for the server's requested wait time and send `EventStream::last_event_id()` back (for
+example, in a `Last-Event-ID` header). Both methods reflect the stream's latest state,
+including updates from frames that carried no data, while each previously yielded
+`SseFrame` keeps the `id()` and `retry()` values it had when it arrived.
 
 ## Choosing Operations and Names
 
-You may only call a few operations from a large API. Use
-[`--only`](./generation-options.md#operation-filtering) to generate methods for only
-those operations. It takes normalized `snake_case` operation IDs, so the petstore's
-`listPets` and `createPet` operations become `list_pets` and `create_pet`:
+Large OpenAPI documents often contain dozens or hundreds of endpoints when your
+application only calls a handful. Use
+[`--only`](./generation-options.md#operation-filtering) to generate only the methods
+you need. Pass comma-separated, normalized `snake_case` operation IDs, so `listPets` and
+`createPet` become `list_pets` and `create_pet`:
 
 ```bash
 cargo run -- generate client-mod \
@@ -928,15 +936,13 @@ cargo run -- generate client-mod \
   --only list_pets,create_pet
 ```
 
-The client keeps `list_pets()` and `create_pet()` and omits the other methods. The types
-those methods need are still generated, as
-[Schema Dependency Resolution](./generation-options.md#schema-dependency-resolution)
-describes. To keep every operation except a few, use `--exclude` instead:
-`--exclude upload_pet_image` keeps `list_pets()` and `create_pet()` and omits
-`upload_pet_image()`.
+The generated client includes only `list_pets()` and `create_pet()`, along with every
+schema those two operations transitively depend on (see
+[Schema Dependency Resolution](./generation-options.md#schema-dependency-resolution)).
+To keep everything *except* a few operations, use `--exclude` instead: for example,
+`--exclude upload_pet_image` omits `upload_pet_image()` and keeps the rest.
 
-The client's name comes from the document's `info.title`, so the petstore's client is
-`PetstoreClient`. To choose a different name, pass
+To rename the client struct itself instead of using the document's `info.title`, pass
 [`--api-name`](./generation-options.md#api-name-override):
 
 ```bash
@@ -945,10 +951,9 @@ cargo run -- generate client-mod \
   --api-name PetStoreClient
 ```
 
-The client struct and its implementation now use `PetStoreClient`. Changing the client's
-name doesn't rename its methods. To rename a method, pass
-[`--fn-name`](./generation-options.md#function-name-overrides) with the operation's
-`operationId` and the new name, and repeat the flag for each method:
+Changing the client struct's name leaves its method names alone. To rename individual
+methods, pass [`--fn-name`](./generation-options.md#function-name-overrides) with
+`operationId=new_name`, repeating the flag as needed:
 
 ```bash
 cargo run -- generate client-mod \
@@ -957,29 +962,29 @@ cargo run -- generate client-mod \
   --fn-name showPetById=get_pet
 ```
 
-The override renames the method and its request type together:
+Each override updates both the client method and its request struct together:
 
 | Operation ID | Method Name | Request Type |
 |---|---|---|
 | `listPets` | `fetch_all_pets` | `FetchAllPetsRequest` |
 | `showPetById` | `get_pet` | `GetPetRequest` |
 
-Call the client with the new names, such as `client.get_pet(request)`. The
-[Flag Summary](./generation-options.md#flag-summary) lists the remaining options,
-including visibility, enums, type adapters, and collection choices.
+You then call the client using the new names, such as `client.get_pet(request)`. For
+all remaining flags (visibility, enum handling, custom Serde adapters, and collection
+choices), see the [Flag Summary](./generation-options.md#flag-summary).
 
 [mdn-sse]: https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events
 [rust-deprecated]: https://doc.rust-lang.org/reference/attributes/diagnostics.html#the-deprecated-attribute
-[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.104/anyhow/type.Result.html
+[rustdoc-anyhow-result]: https://docs.rs/anyhow/1.0.105/anyhow/type.Result.html
 [rustdoc-arc]: https://doc.rust-lang.org/std/sync/struct.Arc.html
-[rustdoc-cookie]: https://docs.rs/cookie/0.18.2/cookie/
+[rustdoc-cookie]: https://docs.rs/cookie/0.18.4/cookie/
 [rustdoc-cookie-store]: https://docs.rs/reqwest_cookie_store/0.10.0/reqwest_cookie_store/struct.CookieStoreMutex.html
 [rustdoc-futures-stream]: https://docs.rs/futures/0.3.34/futures/stream/trait.Stream.html
 [rustdoc-futures-stream-ext]: https://docs.rs/futures/0.3.34/futures/stream/trait.StreamExt.html#method.next
 [rustdoc-http-body]: https://docs.rs/http-body/1.1.0/http_body/trait.Body.html
 [rustdoc-http-body-util-body-data-stream]: https://docs.rs/http-body-util/0.1.5/http_body_util/struct.BodyDataStream.html
 [rustdoc-http-body-util-body-stream]: https://docs.rs/http-body-util/0.1.5/http_body_util/struct.BodyStream.html
-[rustdoc-http-header-value]: https://docs.rs/http/1.5.0/http/header/struct.HeaderValue.html
+[rustdoc-http-header-value]: https://docs.rs/http/1.6.0/http/header/struct.HeaderValue.html
 [rustdoc-option]: https://doc.rust-lang.org/std/option/enum.Option.html
 [rustdoc-reqwest-bearer-auth]: https://docs.rs/reqwest/0.13.5/reqwest/struct.RequestBuilder.html#method.bearer_auth
 [rustdoc-reqwest-body]: https://docs.rs/reqwest/0.13.5/reqwest/struct.Body.html
@@ -990,7 +995,7 @@ including visibility, enums, type adapters, and collection choices.
 [rustdoc-reqwest-url]: https://docs.rs/reqwest/0.13.5/reqwest/struct.Url.html
 [rustdoc-result]: https://doc.rust-lang.org/std/result/enum.Result.html
 [rustdoc-secret-string]: https://docs.rs/secrecy/0.10.3/secrecy/type.SecretString.html
-[rustdoc-serde-html-form]: https://docs.rs/serde_html_form/0.4.1/serde_html_form/
-[rustdoc-uuid]: https://docs.rs/uuid/1.27.0/uuid/struct.Uuid.html
+[rustdoc-serde-html-form]: https://docs.rs/serde_html_form/0.4.2/serde_html_form/
+[rustdoc-uuid]: https://docs.rs/uuid/1.30.0/uuid/struct.Uuid.html
 [rustdoc-vec]: https://doc.rust-lang.org/std/vec/struct.Vec.html
 [whatwg-sse]: https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation

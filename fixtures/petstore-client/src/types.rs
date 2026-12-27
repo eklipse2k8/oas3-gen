@@ -4787,7 +4787,12 @@ impl GetMediaKindRequest {
       .to_ascii_lowercase();
     if status == http::StatusCode::OK {
       if content_type == "text/plain" {
-        let data = req.text().await?.parse::<Species>().map_err(anyhow::Error::msg)?;
+        let data = req
+          .text()
+          .await?
+          .trim()
+          .parse::<Species>()
+          .map_err(anyhow::Error::msg)?;
         return Ok(ApiResponse::Ok(data));
       }
       return Ok(ApiResponse::Other(Box::new(req)));
@@ -4812,7 +4817,7 @@ impl GetMediaNicknameRequest {
       .to_ascii_lowercase();
     if status == http::StatusCode::OK {
       if content_type == "text/plain" {
-        let data = req.text().await?.parse::<Nickname>().map_err(anyhow::Error::msg)?;
+        let data = req.text().await?;
         return Ok(ApiResponse::Ok(data));
       }
       return Ok(ApiResponse::Other(Box::new(req)));

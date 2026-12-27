@@ -1,6 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 
+use super::headers::list_items;
 use crate::generator::{
   ast::{FieldDef, ParameterLocation, RustPrimitive, StructDef, StructKind},
   converter::GenerationTarget,
@@ -12,7 +13,8 @@ use crate::generator::{
 /// The client renders the struct into a `Cookie` header of `name=value` pairs, each
 /// percent-encoded by the `cookie` crate's `Cookie::encoded`. The server parses the
 /// request's `Cookie` header back into it with `Cookie::split_parse_encoded`, rejecting a
-/// missing required cookie or a value that doesn't parse.
+/// missing required cookie or a value that doesn't parse. An array of strings keeps each
+/// item's text; other arrays ignore empty items and the whitespace around each one.
 #[derive(Clone, Copy, Debug)]
 pub struct CookieParamsFragment<'a> {
   def: &'a StructDef,
@@ -77,7 +79,9 @@ impl<'a> CookieParamsFragment<'a> {
       let invalid_message = format!("invalid value for cookie `{name}`");
       let missing_message = format!("missing required cookie `{name}`");
       let invalid = quote! { anyhow::anyhow!(#invalid_message) };
-      let parsed = if field.rust_type.is_array {
+      let parsed = if !field.rust_type.is_array {
+        quote! { value.parse() }
+      } else if field.rust_type.base_type == RustPrimitive::String {
         quote! {
           if value.is_empty() {
             Ok(Default::default())
@@ -86,7 +90,8 @@ impl<'a> CookieParamsFragment<'a> {
           }
         }
       } else {
-        quote! { value.parse() }
+        let items = list_items();
+        quote! { #items.map(|item| item.parse()).collect::<Result<_, _>>() }
       };
       Some(if field.rust_type.nullable {
         quote! {

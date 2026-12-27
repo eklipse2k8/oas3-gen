@@ -2646,10 +2646,14 @@ impl core::convert::TryFrom<&http::HeaderMap> for ListPetsRequestHeader {
         .get(X_SORT_ORDER)
         .and_then(|v| v.to_str().ok())
         .and_then(|value| value.parse().ok()),
-      x_only: headers
-        .get(X_ONLY)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|value| value.split(',').map(|s| s.trim().parse().ok()).collect()),
+      x_only: headers.get(X_ONLY).and_then(|v| v.to_str().ok()).and_then(|value| {
+        value
+          .split(',')
+          .map(str::trim)
+          .filter(|item| !item.is_empty())
+          .map(|item| item.parse().ok())
+          .collect()
+      }),
       x_compatibility_date: headers
         .get(X_COMPATIBILITY_DATE)
         .ok_or_else(|| anyhow::anyhow!("missing required header `x-compatibility-date`"))?
@@ -3091,21 +3095,23 @@ impl core::convert::TryFrom<&http::HeaderMap> for GetPetCardRequestCookie {
         .map_err(|_| anyhow::anyhow!("invalid value for cookie `cardTheme`"))?,
       recently_viewed: cookie("recentlyViewed")
         .map(|value| {
-          if value.is_empty() {
-            Ok(Default::default())
-          } else {
-            value.split(',').map(str::parse).collect::<Result<_, _>>()
-          }
+          value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
         })
         .transpose()
         .map_err(|_| anyhow::anyhow!("invalid value for cookie `recentlyViewed`"))?,
       pinned_pets: cookie("pinnedPets")
         .map(|value| {
-          if value.is_empty() {
-            Ok(Default::default())
-          } else {
-            value.split(',').map(str::parse).collect::<Result<_, _>>()
-          }
+          value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
         })
         .transpose()
         .map_err(|_| anyhow::anyhow!("invalid value for cookie `pinnedPets`"))?,

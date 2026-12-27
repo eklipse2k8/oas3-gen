@@ -1,73 +1,54 @@
 # oas3-gen
 
-`oas3-gen` reads an OpenAPI 3.1 specification and generates Rust code for the API it
-describes. You can generate types to use in your own code, an HTTP client built on
-[`reqwest::Client`][rustdoc-reqwest-client] , or a server trait with an
-[`axum::Router`][rustdoc-axum-router] .
+Welcome to the `oas3-gen` book! `oas3-gen` reads an OpenAPI 3.1 specification and writes
+the Rust code for the API it describes. Depending on what your project needs, you can
+generate plain data types, an asynchronous HTTP client built on
+[`reqwest::Client`][rustdoc-reqwest-client], or a server trait wired to an
+[`axum::Router`][rustdoc-axum-router].
 
-This book assumes you're familiar with Rust structs, enums, and Cargo. The examples show
-how to generate code, use it in an application, and choose the options that affect it.
+This book assumes you're comfortable reading Rust structs, enums, `Result`, and
+`Cargo.toml` files. Whenever a section depends on an OpenAPI feature or a convention
+specific to `oas3-gen`, we'll explain it before we use it.
 
-## Overview
+## What `oas3-gen` Generates
 
-An OpenAPI document describes an API's operations and the data they accept and return.
-`oas3-gen` uses those descriptions to create Rust structs, enums, and type aliases. It
-also generates
-[`serde::Serialize`][rustdoc-serde-serialize] and [`serde::Deserialize`][rustdoc-serde-deserialize] implementations where the types need them, along with [validation](./schema-types.md#field-validation)
-for supported schema constraints.
+An OpenAPI document describes an API's operations along with the data those operations
+accept and return. Starting from that document, `oas3-gen` can:
 
-You can start with type generation and add a client or server as your project needs it.
-[Client Generation](./client-generation.md) walks through calling an API, reading
-responses, and sending API keys and bearer tokens.
-[Server Generation](./server-generation.md) shows how to implement a service, connect
-its router, stream events, and check incoming credentials.
-
-The [Builder Pattern](./builders.md) chapter compares ways to construct generated
-values. Start with the client or server chapter, then use the reference chapters for
-details:
-
-- [Generation Options](./generation-options.md) covers output layouts,
-  filtering, names, visibility, and known limitations.
-- [Schemas and Types](./schema-types.md) covers fields, collections, defaults,
-  and validation.
-- [Enums and Unions](./enum-types.md) covers variant selection and serialization.
-- [HTTP Requests and Responses](./http.md) covers parameters, security
-  requirements, response types, and multipart encoding.
-
-## Features
-
-You can use the generator to:
-
-- Generate structs, enums, and type aliases from schemas, including unions
-  described with `oneOf`, `anyOf`, and discriminators.
-- Call API operations through an asynchronous `reqwest` client.
-- Implement a generated server trait and connect it to an Axum router.
-- Send and receive JSON, form, multipart, plain-text, and binary bodies, using
-  the media type each operation declares.
-- Stream Server-Sent Events for `text/event-stream` responses: the client
-  reads them as a stream, and the server sends the events your service yields.
-- Send and receive API keys and bearer tokens declared by `apiKey` and `http`
-  bearer security schemes.
-- Check supported field constraints, including `multipleOf`, with
-  [`validator::Validate`][rustdoc-validate].
-- Construct schema values and requests with builders by passing
+- Generate structs, enums, and type aliases from your schemas, including `oneOf` and
+  `anyOf` unions with or without discriminators.
+- Derive [`serde::Serialize`][rustdoc-serde-serialize] and
+  [`serde::Deserialize`][rustdoc-serde-deserialize] on each type only in the directions
+  the API actually uses it.
+- Check supported schema constraints, including lengths, numeric ranges, regular
+  expressions, and `multipleOf`, with [`validator::Validate`][rustdoc-validate].
+- Build an asynchronous `reqwest` client with typed request and response types.
+- Build an Axum router and a service trait that you implement for your server.
+- Send and receive JSON, form, multipart, plain-text, and binary bodies using the media
+  types your operations declare.
+- Stream Server-Sent Events for `text/event-stream` responses, reading them as an async
+  stream on the client and sending them from your service on the server.
+- Handle API keys (in headers, query parameters, or cookies) and bearer tokens declared
+  by `apiKey` and `http` bearer security schemes.
+- Generate optional `bon` builders for schemas and requests when you pass
   `--enable-builders`.
 
 ## Requirements
 
-You'll need Rust 1.89 or later and an OpenAPI 3.1.x specification. The generator accepts
-both JSON and YAML documents.
+You'll need Rust 1.89 or later and an OpenAPI 3.1.x specification. `oas3-gen` accepts
+both JSON files (`.json`) and YAML files (`.yaml` or `.yml`). The examples in this book
+use JSON, and every option works the same way with YAML input.
 
 ## Installation
 
-To install the command-line tool, run:
+To install the `oas3-gen` command-line tool from crates.io, run:
 
 ```bash
 cargo install oas3-gen
 ```
 
-Cargo builds the tool and installs the `oas3-gen` executable. If you'd like to build
-from this repository instead, run:
+If you'd rather build from a checkout of the repository, clone it and build in release
+mode:
 
 ```bash
 git clone https://github.com/eklipse2k8/oas3-gen
@@ -75,59 +56,83 @@ cd oas3-gen
 cargo build --release
 ```
 
-The source build places the executable in `target/release/` . You can also run it from
-the repository with `cargo run --` , followed by the same arguments used with `oas3-gen`
-below.
+That puts the compiled binary in `target/release/`. While working inside the repository,
+you can also run the tool directly with `cargo run --`, passing the same arguments shown
+with `oas3-gen` below.
 
 ## Quick Start
 
-Let's start by generating types. The following commands assume you have an OpenAPI
-document named `api.json` in your current directory. If you don't have one yet, the
-repository's `fixtures/petstore.json` describes a pet store API used throughout this
-book. Substitute that path for `api.json` in the commands below:
+Let's generate our first file. These commands assume you have an OpenAPI document named
+`api.json` in your current directory. If you don't have one yet, this repository
+includes `fixtures/petstore.json`, a pet store specification we'll use throughout the
+book; substitute that path for `api.json` to follow along.
+
+Start by generating data types alone:
 
 ```bash
 oas3-gen generate types -i api.json -o types.rs
 ```
 
-The `-i` argument names the input document, and `-o` names the output file. This command
-writes the types used by your API's operations to `types.rs` .
+Here, `-i` names the input specification and `-o` names the output file. Running this
+command writes the structs, enums, and type aliases used by your API's operations into
+`types.rs`.
 
-To generate an HTTP client together with those types, change the mode to `client` :
+If you want an HTTP client alongside those types, switch the mode to `client`:
 
 ```bash
 oas3-gen generate client -i api.json -o client.rs
 ```
 
-Both the types and the client go into `client.rs` . If you'd prefer separate files, use
-`client-mod` and give `-o` a directory:
+That places both the types and the client in `client.rs`. As an API grows, keeping the
+types and client in separate files is often easier to navigate. Switch to `client-mod`
+and pass a directory to `-o`:
 
 ```bash
 oas3-gen generate client-mod -i api.json -o src/api/
 ```
 
-This creates `types.rs` , `client.rs` , and `mod.rs` in `src/api/` . For a server, use
-`server-mod` :
+This creates `types.rs`, `client.rs`, and `mod.rs` inside `src/api/`. To generate a
+server instead, use `server-mod`:
 
 ```bash
 oas3-gen generate server-mod -i api.json -o src/server/
 ```
 
-The server output contains `types.rs` , `server.rs` , and `mod.rs` . You'll implement
-the generated trait to provide the behavior of each API operation. Continue with
-[Client Generation](./client-generation.md) to call an API or
-[Server Generation](./server-generation.md) to implement one.
+Server output creates `types.rs`, `server.rs`, and `mod.rs`. You then implement the
+generated service trait to provide the behavior for each endpoint.
 
-These commands generate source files to include in a Rust project. To generate an
-accompanying `Cargo.toml`, add `--workspace` to either module mode.
+Each command above generates source files you include in an existing Rust project. If
+you'd like a self-contained crate with its own `Cargo.toml` instead, add `--workspace`
+to `client-mod` or `server-mod`.
 [Generating a Separate Crate](./client-generation.md#generating-a-separate-crate) walks
-through an example and shows how to use the generated crate.
+through what that creates and how to depend on it.
 
-## Supported Formats
+## How This Book Is Organized
 
-You can use a JSON specification with a `.json` extension or a YAML specification with a
-`.yaml` or `.yml` extension. The examples in this book use JSON; the same generation
-options apply to YAML input.
+You don't have to read the chapters in strict order. If you want to get an application
+running first, start with the walkthroughs in the User Guide:
+
+- [Client Generation](./client-generation.md) walks through generating a client,
+  configuring credentials, calling operations, decoding responses, and reading event
+  streams.
+- [Server Generation](./server-generation.md) shows how to implement the generated
+  service trait, connect its Axum router, handle incoming credentials and bodies, and
+  stream events.
+- [Builder Pattern](./builders.md) compares struct literals with `--enable-builders`
+  and explains which checks happen at compile time versus runtime.
+
+When you want exact rules or need to look up a flag, turn to the Reference chapters:
+
+- [Generation Options](./generation-options.md) covers output layouts, crate manifests,
+  visibility, operation and schema filtering, naming overrides, and known limitations.
+- [Schemas and Types](./schema-types.md) covers type mappings, identifier naming,
+  collections, defaults, [field validation](./schema-types.md#field-validation), OData
+  handling, and custom Serde adapters.
+- [Enums and Unions](./enum-types.md) covers enum deduplication, variant ordering,
+  numeric and mixed enums, discriminated and untagged unions, non-exhaustive enums, and
+  constructor helpers.
+- [HTTP Requests and Responses](./http.md) covers parameters, security schemes,
+  multipart form encoding, response types, headers, and media types.
 
 ## License
 
@@ -135,6 +140,6 @@ options apply to YAML input.
 
 [rustdoc-axum-router]: https://docs.rs/axum/0.8.9/axum/struct.Router.html
 [rustdoc-reqwest-client]: https://docs.rs/reqwest/0.13.5/reqwest/struct.Client.html
-[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.229/serde/trait.Deserialize.html
-[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.229/serde/trait.Serialize.html
+[rustdoc-serde-deserialize]: https://docs.rs/serde/1.0.230/serde/trait.Deserialize.html
+[rustdoc-serde-serialize]: https://docs.rs/serde/1.0.230/serde/trait.Serialize.html
 [rustdoc-validate]: https://docs.rs/validator/0.21.0/validator/trait.Validate.html

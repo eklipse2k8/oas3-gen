@@ -18,7 +18,7 @@ use crate::generator::{
     BuilderField, BuilderNestedStruct, ContentCategory, DerivesProvider, Documentation, EventStreamFormat, FieldDef,
     FrameData, MethodKind, MethodNameToken, OperationResponse, RegexKey, ResponseMediaType, ResponseStatusCategory,
     ResponseVariantCategory, RustPrimitive, StatusCodeToken, StatusHandler, StreamItem, StructDef, StructKind,
-    StructMethod, TypeRef, ValidationAttribute,
+    StructMethod, TextForm, TypeRef, ValidationAttribute,
     tokens::{ConstToken, EnumVariantToken},
   },
   codegen::{
@@ -539,7 +539,7 @@ impl ContentCheckFragment {
       return None;
     }
 
-    let decodes_json = BodyReading::new(schema_type, case.category, variant.mapping.parses_text) == BodyReading::Json;
+    let decodes_json = BodyReading::new(schema_type, case.category, variant.mapping.text_form) == BodyReading::Json;
     let declares_text = variant
       .media_types
       .iter()
@@ -636,7 +636,7 @@ impl<'a> ResponseCaseFragment<'a> {
     self.response.param(variant.mapping.payload).is_some()
       && variant.schema_type.as_ref().is_some_and(|schema_type| {
         matches!(
-          BodyReading::new(schema_type, self.case.category, variant.mapping.parses_text),
+          BodyReading::new(schema_type, self.case.category, variant.mapping.text_form),
           BodyReading::RawBody | BodyReading::EventStream
         )
       })
@@ -688,7 +688,7 @@ impl ToTokens for ResponseCaseFragment<'_> {
       }
       (Some(schema_type), Some(param)) => {
         let stream = ResponseMediaType::event_stream(&variant.media_types).and_then(|media| media.stream.as_ref());
-        let data = ResponseExtractionFragment::new(schema_type, self.case.category, mapping.parses_text, stream);
+        let data = ResponseExtractionFragment::new(schema_type, self.case.category, mapping.text_form, stream);
         let mut value = quote! { data };
         if let Some(union_variant) = &mapping.union_variant {
           let union = &param.body.base_type;
@@ -714,7 +714,7 @@ impl ToTokens for ResponseCaseFragment<'_> {
 pub struct ResponseExtractionFragment<'a> {
   schema_type: &'a TypeRef,
   category: ContentCategory,
-  parses_text: bool,
+  text_form: TextForm,
   stream: Option<&'a EventStreamFormat>,
 }
 
@@ -725,13 +725,13 @@ impl<'a> ResponseExtractionFragment<'a> {
   pub fn new(
     schema_type: &'a TypeRef,
     category: ContentCategory,
-    parses_text: bool,
+    text_form: TextForm,
     stream: Option<&'a EventStreamFormat>,
   ) -> Self {
     Self {
       schema_type,
       category,
-      parses_text,
+      text_form,
       stream,
     }
   }
@@ -750,7 +750,7 @@ enum BodyReading {
 }
 
 impl BodyReading {
-  fn new(schema_type: &TypeRef, category: ContentCategory, parses_text: bool) -> Self {
+  fn new(schema_type: &TypeRef, category: ContentCategory, text_form: TextForm) -> Self {
     match category {
       ContentCategory::Text | ContentCategory::Binary
         if schema_type.base_type == RustPrimitive::from(CLIENT_RAW_BODY_TYPE) =>
@@ -761,7 +761,8 @@ impl BodyReading {
         Self::Bytes
       }
       ContentCategory::Text | ContentCategory::Binary if schema_type.is_string_like() => Self::Text,
-      ContentCategory::Text if parses_text => Self::ParsedText,
+      ContentCategory::Text if text_form == TextForm::Verbatim => Self::Text,
+      ContentCategory::Text if text_form == TextForm::Parsed => Self::ParsedText,
       ContentCategory::EventStream => Self::EventStream,
       ContentCategory::Xml => Self::Xml,
       _ => Self::Json,
@@ -773,15 +774,15 @@ impl ToTokens for ResponseExtractionFragment<'_> {
   fn to_tokens(&self, tokens: &mut TokenStream) {
     let schema_type = self.schema_type;
 
-    let ts = match BodyReading::new(schema_type, self.category, self.parses_text) {
+    let ts = match BodyReading::new(schema_type, self.category, self.text_form) {
       BodyReading::RawBody => quote! { reqwest::Body::from(req) },
       BodyReading::Bytes => quote! { req.bytes().await?.to_vec() },
       BodyReading::Text => quote! { req.text().await? },
       BodyReading::ParsedText => {
         if matches!(self.schema_type.base_type, RustPrimitive::Custom(_)) {
-          quote! { req.text().await?.parse::<#schema_type>().map_err(anyhow::Error::msg)? }
+          quote! { req.text().await?.trim().parse::<#schema_type>().map_err(anyhow::Error::msg)? }
         } else {
-          quote! { req.text().await?.parse::<#schema_type>()? }
+          quote! { req.text().await?.trim().parse::<#schema_type>()? }
         }
       }
       BodyReading::EventStream => {

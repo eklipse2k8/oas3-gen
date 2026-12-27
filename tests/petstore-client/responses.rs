@@ -18,6 +18,7 @@ macro_rules! parses_as {
 
 const ERROR: &str = r#"{"code":418,"message":"short and stout"}"#;
 const JSON: (&str, &str) = ("content-type", "application/json");
+const TEXT: (&str, &str) = ("content-type", "text/plain; charset=utf-8");
 
 fn shipped_order() -> client::Order {
   client::Order {
@@ -64,7 +65,7 @@ fn misstated_preference() -> client::ChatPreference {
 )]
 #[case::declared_status_in_an_undeclared_media_type(
   401,
-  &[("content-type", "text/plain; charset=utf-8")],
+  &[TEXT],
   "missing `QueryKey`",
   parses_as!(
     CreateApiKeyRequest,
@@ -88,6 +89,18 @@ fn misstated_preference() -> client::ChatPreference {
   &[JSON],
   r#"{"model":null,"object":"chat.thread"}"#,
   parses_as!(GetChatPreferenceRequest, ApiResponse::Ok(preference) if preference == misstated_preference())
+)]
+#[case::parsed_text_between_whitespace(
+  200,
+  &[TEXT],
+  " cat\r\n",
+  parses_as!(GetMediaKindRequest, ApiResponse::Ok(species) if species == client::Species::Cat)
+)]
+#[case::string_alias_with_its_whitespace(
+  200,
+  &[TEXT],
+  " Biscuit\n",
+  parses_as!(GetMediaNicknameRequest, ApiResponse::Ok(nickname) if nickname == " Biscuit\n")
 )]
 #[tokio::test]
 async fn responses_decode_into_the_variant_their_status_and_media_type_declare(
