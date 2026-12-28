@@ -3,11 +3,22 @@
   "info": { "title": "Reachability", "version": "1.0.0" },
   "paths": {
     "/roots/{id}": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/OrphanOverridden" } },
+        { "$ref": "#/components/parameters/Region" }
+      ],
       "get": {
         "operationId": "getRoot",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/ByParameter" } }],
         "responses": {
-          "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Root" } } } }
+          "200": {
+            "description": "ok",
+            "headers": {
+              "X-Rate": { "$ref": "#/components/headers/Rate" },
+              "Content-Type": { "schema": { "$ref": "#/components/schemas/OrphanContentType" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Root" } } }
+          }
         }
       }
     },
@@ -18,6 +29,9 @@
         "callbacks": {
           "onReview": {
             "{$request.body#/url}": {
+              "parameters": [
+                { "name": "X-Shared", "in": "header", "required": true, "schema": { "$ref": "#/components/schemas/ByCallbackPathItem" } }
+              ],
               "post": {
                 "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ByCallback" } } } },
                 "responses": { "204": { "description": "ok" } }
@@ -31,6 +45,10 @@
   },
   "webhooks": {
     "reviewed": {
+      "parameters": [
+        { "name": "X-Shared", "in": "header", "required": true, "schema": { "$ref": "#/components/schemas/ByWebhookPathItem" } },
+        { "name": "zone", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/OrphanSegment" } }
+      ],
       "post": {
         "operationId": "reviewed",
         "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ByWebhook" } } } },
@@ -39,6 +57,12 @@
     }
   },
   "components": {
+    "parameters": {
+      "Region": { "name": "region", "in": "query", "schema": { "$ref": "#/components/schemas/ByPathItem" } }
+    },
+    "headers": {
+      "Rate": { "schema": { "$ref": "#/components/schemas/ByHeader" } }
+    },
     "schemas": {
       "Root": {
         "type": "object",
@@ -49,6 +73,9 @@
           "mapOfLists": { "type": "object", "additionalProperties": { "type": "array", "items": { "$ref": "#/components/schemas/ByMapItems" } } },
           "choice": { "oneOf": [{ "$ref": "#/components/schemas/ByOneOf" }, { "type": "string" }] },
           "either": { "anyOf": [{ "$ref": "#/components/schemas/ByAnyOf" }, { "type": "integer" }] },
+          "pair": { "type": "array", "prefixItems": [{ "$ref": "#/components/schemas/ByTuple" }] },
+          "base": { "$ref": "#/components/schemas/ByBase" },
+          "child": { "$ref": "#/components/schemas/ByChild" },
           "merged": { "allOf": [{ "$ref": "#/components/schemas/ByAllOf" }] },
           "union": { "oneOf": [{ "$ref": "#/components/schemas/UnionA" }, { "$ref": "#/components/schemas/UnionB" }] }
         }
@@ -61,15 +88,39 @@
       "ByOneOf": { "type": "object", "properties": { "value": { "type": "string" } } },
       "ByAnyOf": { "type": "object", "properties": { "value": { "type": "string" } } },
       "ByAllOf": { "type": "object", "properties": { "value": { "type": "string" } } },
+      "ByTuple": { "type": "object", "properties": { "value": { "type": "string" } } },
+      "ByBase": {
+        "type": "object",
+        "properties": { "kind": { "type": "string" } },
+        "discriminator": { "propertyName": "kind", "mapping": { "sub": "#/components/schemas/BySubtype" } }
+      },
+      "BySubtype": { "allOf": [{ "$ref": "#/components/schemas/ByBase" }, { "type": "object", "properties": { "value": { "type": "string" } } }] },
+      "ByParent": {
+        "type": "object",
+        "properties": { "kind": { "type": "string" } },
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": { "child": "#/components/schemas/ByChild", "sibling": "#/components/schemas/OrphanSibling" }
+        }
+      },
+      "ByChild": { "allOf": [{ "$ref": "#/components/schemas/ByParent" }, { "type": "object", "properties": { "value": { "type": "string" } } }] },
+      "OrphanSibling": { "allOf": [{ "$ref": "#/components/schemas/ByParent" }, { "type": "object", "properties": { "value": { "type": "string" } } }] },
       "UnionA": { "type": "object", "properties": { "a": { "type": "string" } } },
       "UnionB": { "type": "object", "properties": { "b": { "type": "integer" } } },
       "NamedUnion": { "oneOf": [{ "$ref": "#/components/schemas/UnionA" }, { "$ref": "#/components/schemas/UnionB" }] },
       "ByParameter": { "type": "string", "enum": ["first", "second"] },
+      "ByPathItem": { "type": "string", "enum": ["north", "south"] },
+      "ByCallbackPathItem": { "type": "string", "enum": ["sent", "resent"] },
+      "ByWebhookPathItem": { "type": "string", "enum": ["draft", "final"] },
+      "ByHeader": { "type": "string", "enum": ["low", "high"] },
       "ByBody": { "type": "object", "properties": { "value": { "type": "string" } } },
       "ByCallback": { "type": "object", "properties": { "value": { "type": "string" } } },
       "ByWebhook": { "type": "object", "properties": { "value": { "type": "string" } } },
       "Orphan": { "type": "object", "properties": { "child": { "$ref": "#/components/schemas/OrphanChild" } } },
-      "OrphanChild": { "type": "object", "properties": { "value": { "type": "string" } } }
+      "OrphanChild": { "type": "object", "properties": { "value": { "type": "string" } } },
+      "OrphanOverridden": { "type": "string", "enum": ["old", "older"] },
+      "OrphanContentType": { "type": "string", "enum": ["json", "xml"] },
+      "OrphanSegment": { "type": "string", "enum": ["inner", "outer"] }
     }
   }
 }

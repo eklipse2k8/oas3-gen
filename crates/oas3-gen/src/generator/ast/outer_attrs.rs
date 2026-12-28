@@ -1,6 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 
+use super::TypeRef;
+
 /// Typed outer attributes for structs and enums.
 ///
 /// Replaces the stringly-typed `Vec<String>` approach with a type-safe enum
@@ -47,6 +49,7 @@ pub enum SerdeAsSeparator {
 pub enum SerdeAsFieldAttr {
   SeparatedList {
     separator: SerdeAsSeparator,
+    item: TypeRef,
     optional: bool,
   },
   CustomOverride {
@@ -75,11 +78,16 @@ impl SerdeAsFieldAttr {
   /// The `serde_with` adapter type written in `#[serde_as(as = "...")]`.
   fn adapter(&self) -> String {
     match self {
-      Self::SeparatedList { separator, optional } => {
+      Self::SeparatedList {
+        separator,
+        item,
+        optional,
+      } => {
+        let adapter = format!("{}<{}>", separator.as_ref(), item.to_rust_type());
         if *optional {
-          format!("Option<{}>", separator.as_ref())
+          format!("Option<{adapter}>")
         } else {
-          separator.as_ref().to_string()
+          adapter
         }
       }
       Self::CustomOverride {

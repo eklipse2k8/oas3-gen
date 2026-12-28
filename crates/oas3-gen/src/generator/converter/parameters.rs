@@ -2,27 +2,21 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use itertools::Itertools;
-use oas3::spec::{Operation, Parameter, ParameterIn, ParameterStyle};
+use oas3::spec::{Parameter, ParameterStyle};
 
 use super::fields::FieldConverter;
-use crate::{
-  generator::{
-    ast::{
-      FieldCollection as _, FieldDef, FieldNameToken, OuterAttr, ParameterLocation, ParsedPath, RustType, StructDef,
-      StructKind, StructToken, TypeRef,
-    },
-    converter::ConverterContext,
-    naming::constants::{
-      COOKIE_PARAMS_FIELD, COOKIE_PARAMS_SUFFIX, HEADER_PARAMS_FIELD, HEADER_PARAMS_SUFFIX, PATH_PARAMS_FIELD,
-      PATH_PARAMS_SUFFIX, QUERY_PARAMS_FIELD, QUERY_PARAMS_SUFFIX,
-    },
+use crate::generator::{
+  ast::{
+    FieldCollection as _, FieldDef, FieldNameToken, OuterAttr, ParameterLocation, ParsedPath, RustType, StructDef,
+    StructKind, StructToken, TypeRef,
   },
-  utils::schema_ext::SchemaExtIters,
+  converter::ConverterContext,
+  naming::constants::{
+    COOKIE_PARAMS_FIELD, COOKIE_PARAMS_SUFFIX, HEADER_PARAMS_FIELD, HEADER_PARAMS_SUFFIX, PATH_PARAMS_FIELD,
+    PATH_PARAMS_SUFFIX, QUERY_PARAMS_FIELD, QUERY_PARAMS_SUFFIX,
+  },
+  operation_registry::OperationEntry,
 };
-
-/// Header parameters that OpenAPI says to ignore, since the media types and the
-/// security schemes describe these headers.
-const IGNORED_HEADER_PARAMETERS: [&str; 3] = ["Accept", "Content-Type", "Authorization"];
 
 /// Result of converting all parameters for an operation.
 ///
@@ -44,7 +38,6 @@ pub struct ConvertedParams {
 /// nested structs for each group.
 #[derive(Debug, Clone)]
 pub struct ParameterConverter {
-  context: Rc<ConverterContext>,
   field_converter: FieldConverter,
 }
 
@@ -52,7 +45,6 @@ impl ParameterConverter {
   /// Creates a new parameter converter.
   pub fn new(context: &Rc<ConverterContext>) -> Self {
     Self {
-      context: context.clone(),
       field_converter: FieldConverter::new(context),
     }
   }
@@ -62,19 +54,28 @@ impl ParameterConverter {
   /// Collects parameters from both path-level and operation-level definitions,
   /// synthesizes missing path parameters, numbers names that collide within a
   /// location, and groups the fields into nested structs.
-  pub fn convert_all(&self, request_name: &str, path: &str, operation: &Operation) -> anyhow::Result<ConvertedParams> {
+  pub fn convert_all(&self, request_name: &str, entry: &OperationEntry) -> anyhow::Result<ConvertedParams> {
     let mut collector = Collector::new(request_name);
     let mut fields = vec![];
     let mut inline_types = vec![];
-    let mut warnings = vec![];
-    let mut template_fields = Self::template_fields(path);
+    let mut warnings = entry
+      .unroutable
+      .iter()
+      .map(|name| {
+        format!(
+          "Path parameter '{name}' is left out, because '{}' has no segment for it",
+          entry.path
+        )
+      })
+      .collect::<Vec<_>>();
+    let mut template_fields = Self::template_fields(&entry.path);
 
-    for param in self.collect_parameters(path, operation) {
+    for param in &entry.parameters {
       let location: ParameterLocation = param.location.into();
 
       let parent_name = collector.parent_name(location);
 
-      let (mut field, types) = self.convert_parameter(&param, location, parent_name, &mut warnings)?;
+      let (mut field, types) = self.convert_parameter(param, location, parent_name, &mut warnings)?;
       inline_types.extend(types);
 
       if location == ParameterLocation::Path
@@ -103,43 +104,6 @@ impl ParameterConverter {
       inline_types,
       warnings,
     })
-  }
-
-  /// Collects parameters from both path-level and operation-level definitions.
-  ///
-  /// A parameter overrides an earlier one with the same name and location, and header names
-  /// match in any case.
-  /// Header parameters in [`IGNORED_HEADER_PARAMETERS`] are left out.
-  fn collect_parameters(&self, path: &str, operation: &Operation) -> Vec<Parameter> {
-    let spec = self.context.graph().spec();
-    let path_item = spec.paths.as_ref().and_then(|p| p.get(path));
-    let declared = path_item
-      .into_iter()
-      .flat_map(|item| &item.parameters)
-      .chain(&operation.parameters);
-    let mut params = vec![];
-
-    for param in declared.resolve_all(spec) {
-      params.retain(|p| !Self::is_same_parameter(p, &param));
-      params.push(param);
-    }
-
-    params.retain(|param| {
-      param.location != ParameterIn::Header
-        || !IGNORED_HEADER_PARAMETERS
-          .iter()
-          .any(|name| name.eq_ignore_ascii_case(&param.name))
-    });
-    params
-  }
-
-  fn is_same_parameter(a: &Parameter, b: &Parameter) -> bool {
-    a.location == b.location
-      && if a.location == ParameterIn::Header {
-        a.name.eq_ignore_ascii_case(&b.name)
-      } else {
-        a.name == b.name
-      }
   }
 
   /// Creates a `String` field for each path template variable, keyed by variable name.

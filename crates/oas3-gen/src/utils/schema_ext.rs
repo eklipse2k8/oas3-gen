@@ -1,9 +1,11 @@
+use http::header::CONTENT_TYPE;
 use inflections::Inflect;
 use itertools::Itertools;
 use oas3::{
-  Spec,
-  spec::{FromRef, ObjectOrReference, ObjectSchema, RefError, Schema, SchemaType, SchemaTypeSet},
+  Map, Spec,
+  spec::{FromRef, Header, ObjectOrReference, ObjectSchema, RefError, Schema, SchemaType, SchemaTypeSet},
 };
+use serde_json::Value;
 
 use crate::{
   generator::{
@@ -96,6 +98,22 @@ impl<I: Iterator> SchemaExtIters for I {
   }
 }
 
+/// Extension methods for reading the headers that a `Response` or an `Encoding` declares.
+pub trait HeadersExt {
+  /// Returns the resolved headers in declaration order, without `Content-Type`, which the
+  /// OpenAPI specification says to ignore.
+  fn declared(&self, spec: &Spec) -> impl Iterator<Item = (&String, Header)>;
+}
+
+impl HeadersExt for Map<String, ObjectOrReference<Header>> {
+  fn declared(&self, spec: &Spec) -> impl Iterator<Item = (&String, Header)> {
+    self
+      .iter()
+      .resolve_all(spec)
+      .filter(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_TYPE.as_str()))
+  }
+}
+
 /// Extension methods for `ObjectSchema` to query its type properties conveniently.
 pub trait SchemaExt {
   /// Returns true if the schema represents a primitive type (no properties, oneOf, anyOf, allOf).
@@ -166,6 +184,9 @@ pub trait SchemaExt {
   /// Returns true if the schema has an inline enum (multiple enum values directly or in array items).
   fn has_inline_enum(&self, spec: &Spec) -> bool;
 
+  /// Whether the union generates a closed value enum from its non-null branches.
+  fn is_const_union(&self, spec: &Spec) -> bool;
+
   /// Returns true if the schema has allOf composition.
   fn has_intersection(&self) -> bool;
 
@@ -192,6 +213,16 @@ pub trait SchemaExt {
   /// This is the preferred method when you need both the variants and the union kind
   /// (oneOf vs anyOf) together, avoiding duplicate logic.
   fn union_variants_with_kind(&self) -> Option<&[Schema]>;
+
+  /// Returns the text of each string, number, and boolean that the schema's `const` or `enum`
+  /// lists.
+  fn declared_tags(&self) -> Vec<String>;
+
+  /// Returns true if the schema itself declares an object.
+  fn declares_object(&self) -> bool;
+
+  /// Returns the schema without the keywords that only describe it.
+  fn without_annotations(&self) -> ObjectSchema;
 
   /// Returns true if any variant in the union is a null type.
   fn has_null_variant(&self, spec: &Spec) -> bool;
@@ -426,6 +457,15 @@ impl SchemaExt for ObjectSchema {
         .is_some_and(|items| items.enum_values.len() > 1)
   }
 
+  fn is_const_union(&self, spec: &Spec) -> bool {
+    let mut branches = self
+      .union_variants()
+      .resolve_all(spec)
+      .filter(|branch| !branch.is_null())
+      .peekable();
+    branches.peek().is_some() && branches.all(|branch| branch.const_value.is_some())
+  }
+
   fn has_intersection(&self) -> bool {
     !self.all_of.is_empty()
   }
@@ -454,6 +494,34 @@ impl SchemaExt for ObjectSchema {
 
   fn union_variants(&self) -> impl Iterator<Item = &Schema> {
     self.any_of.iter().chain(&self.one_of)
+  }
+
+  fn declared_tags(&self) -> Vec<String> {
+    self
+      .const_value
+      .iter()
+      .chain(&self.enum_values)
+      .filter_map(|value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
+        _ => None,
+      })
+      .unique()
+      .collect()
+  }
+
+  fn declares_object(&self) -> bool {
+    self.is_object() || !self.properties.is_empty() || self.additional_properties.is_some()
+  }
+
+  fn without_annotations(&self) -> ObjectSchema {
+    ObjectSchema {
+      title: None,
+      description: None,
+      examples: vec![],
+      example: None,
+      ..self.clone()
+    }
   }
 
   fn union_variants_with_kind(&self) -> Option<&[Schema]> {

@@ -885,6 +885,10 @@ while let Some(frame) = frames.next().await {
 }
 ```
 
+When several frame types list the same event name, the client tries their decoders
+in variant order. The first successful decoder supplies the item. If they all fail,
+the stream yields the last decoder's error.
+
 If a frame arrives with an `event:` name that none of the variants declare, the stream
 yields a `DeserializationError` with `path: event` and continues to the next frame. A
 frame without an `event:` line routes to the variant whose constant is `message`, if

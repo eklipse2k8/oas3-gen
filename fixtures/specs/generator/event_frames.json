@@ -10,6 +10,14 @@
         }
       }
     },
+    "/parts": {
+      "get": {
+        "operationId": "streamParts",
+        "responses": {
+          "200": { "description": "ok", "content": { "text/event-stream": { "schema": { "$ref": "#/components/schemas/Parts" } } } }
+        }
+      }
+    },
     "/keyed": {
       "get": {
         "operationId": "streamKeyed",
@@ -91,6 +99,20 @@
           "event": { "type": "string", "enum": ["update", "final"] }
         }
       },
+      "Parts": {
+        "oneOf": [{ "$ref": "#/components/schemas/CountFrame" }, { "$ref": "#/components/schemas/PartFrame" }],
+        "discriminator": { "propertyName": "event" }
+      },
+      "CountFrame": {
+        "type": "object",
+        "required": ["event", "data"],
+        "properties": { "event": { "type": "string", "enum": ["count", "partial"] }, "data": { "type": "integer" } }
+      },
+      "PartFrame": {
+        "type": "object",
+        "required": ["event", "data"],
+        "properties": { "event": { "type": "string", "enum": ["partial", "part"] }, "data": { "type": "string" } }
+      },
       "Keyed": { "oneOf": [{ "$ref": "#/components/schemas/TextFrame" }, { "$ref": "#/components/schemas/JsonFrame" }] },
       "TextFrame": {
         "type": "object",
@@ -115,7 +137,11 @@
         "properties": { "data": { "type": "string" }, "event": { "type": "string", "enum": ["a", "b"] } }
       },
       "Mapped": {
-        "oneOf": [{ "$ref": "#/components/schemas/Named" }, { "$ref": "#/components/schemas/Unnamed" }],
+        "oneOf": [
+          { "$ref": "#/components/schemas/Named" },
+          { "$ref": "#/components/schemas/Unnamed" },
+          { "type": "string" }
+        ],
         "discriminator": {
           "propertyName": "event",
           "mapping": { "named": "#/components/schemas/Named", "unnamed": "#/components/schemas/Unnamed" }

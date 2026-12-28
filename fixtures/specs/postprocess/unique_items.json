@@ -1,0 +1,86 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Unique items", "version": "1.0.0" },
+  "paths": {
+    "/holder": {
+      "post": {
+        "operationId": "postHolder",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Holder" } } }
+        },
+        "responses": { "200": { "description": "ok" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Color": { "type": "string", "enum": ["red", "blue"] },
+      "Size": { "type": "integer", "enum": [1, 2] },
+      "Shade": { "oneOf": [{ "$ref": "#/components/schemas/Color" }, { "$ref": "#/components/schemas/Size" }] },
+      "Item": { "type": "object", "properties": { "name": { "type": "string" } } },
+      "Holder": {
+        "type": "object",
+        "properties": {
+          "tags": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+          "colors": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Color" } },
+          "shades": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Shade" } },
+          "entries": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Item" } },
+          "weights": { "type": "array", "uniqueItems": true, "items": { "type": "number" } },
+          "labels": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Label" } },
+          "measures": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Measure" } },
+          "values": { "type": "array", "uniqueItems": true, "items": {} },
+          "nested_items": {
+            "type": "array",
+            "items": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Item" } }
+          },
+          "map_of_sets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "#/components/schemas/Color" }
+            }
+          },
+          "map_of_obj_sets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "#/components/schemas/Item" }
+            }
+          },
+          "set_of_maps": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "object", "additionalProperties": { "type": "string" } }
+          },
+          "set_of_arrays": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "array", "items": { "type": "string" } }
+          },
+          "set_of_nullable": { "type": "array", "uniqueItems": true, "items": { "type": ["string", "null"] } },
+          "set_of_sets": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Color" } }
+          },
+          "map_of_shade_sets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "#/components/schemas/Shade" }
+            }
+          }
+        }
+      },
+      "Label": { "oneOf": [{ "$ref": "#/components/schemas/MaybeCode" }, { "type": "string" }] },
+      "MaybeCode": { "anyOf": [{ "$ref": "#/components/schemas/Code" }, { "type": "null" }] },
+      "Code": { "oneOf": [{ "type": "integer" }, { "type": "boolean" }], "discriminator": { "propertyName": "kind" } },
+      "Measure": { "oneOf": [{ "$ref": "#/components/schemas/Ratio" }, { "type": "string" }] },
+      "Ratio": { "const": 0.5 }
+    }
+  }
+}

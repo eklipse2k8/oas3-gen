@@ -5,7 +5,7 @@ use oas3::spec::ObjectSchema;
 use super::{ConversionOutput, type_resolver::TypeResolver, union_types::UnionVariantSpec};
 use crate::{
   generator::{
-    ast::{Documentation, EnumVariantToken, SerdeAttribute, TypeRef, VariantContent, VariantDef},
+    ast::{Documentation, EnumVariantToken, SerdeAttribute, VariantContent, VariantDef},
     converter::ConverterContext,
     naming::{identifiers::to_rust_type_name, inference::NormalizedVariant},
   },
@@ -55,18 +55,9 @@ impl VariantBuilder {
   /// a variant like `Pet(Pet)` or `Pet(Box<Pet>)` if the type participates in a
   /// dependency cycle.
   ///
-  /// The type reference is wrapped with `unwrap_option()` to allow null values, and
-  /// `with_boxed()` is applied for cyclic types to break infinite recursion during
-  /// struct layout computation.
+  /// Cyclic payloads are boxed by the registry.
   fn build_ref_variant(&self, schema_name: &str, spec: &UnionVariantSpec) -> ConversionOutput<VariantDef> {
-    let rust_type_name = to_rust_type_name(schema_name);
-
-    let type_ref = if self.context.graph().is_cyclic(schema_name) {
-      TypeRef::new(&rust_type_name).unwrap_option().with_boxed()
-    } else {
-      TypeRef::new(&rust_type_name).unwrap_option()
-    };
-
+    let type_ref = self.context.graph().type_ref(schema_name);
     ConversionOutput::new(
       VariantDef::builder()
         .name(spec.variant_name.clone())

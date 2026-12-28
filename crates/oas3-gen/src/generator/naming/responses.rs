@@ -7,12 +7,16 @@ use oas3::{
 };
 
 use crate::{
-  generator::naming::{
-    constants::{
-      CLIENT_EVENT_STREAM_TYPE, CLIENT_SSE_FRAME_TYPE, RESPONSE_HEADERS_SEPARATOR, RESPONSE_HEADERS_SUFFIX,
-      RESPONSE_UNION_FALLBACK_SUFFIX, RESPONSE_UNION_SEPARATOR, RESPONSE_UNION_STREAM_SUFFIX, SERVER_EVENT_STREAM_TYPE,
+  generator::{
+    naming::{
+      constants::{
+        CLIENT_EVENT_STREAM_TYPE, CLIENT_SSE_FRAME_TYPE, RESPONSE_HEADERS_SEPARATOR, RESPONSE_HEADERS_SUFFIX,
+        RESPONSE_UNION_FALLBACK_SUFFIX, RESPONSE_UNION_SEPARATOR, RESPONSE_UNION_STREAM_SUFFIX,
+        SERVER_EVENT_STREAM_TYPE,
+      },
+      identifiers::{ensure_unique, to_rust_type_name},
     },
-    identifiers::{ensure_unique, to_rust_type_name},
+    schema_registry::SchemaRegistry,
   },
   utils::SchemaRefName,
 };
@@ -24,10 +28,10 @@ pub struct ResponseTypes {
   pub error: Vec<String>,
 }
 
-pub fn extract_response_type_name(spec: &Spec, operation: &Operation) -> Option<String> {
-  find_primary_response(spec, operation)
+pub fn extract_response_type_name(registry: &SchemaRegistry, operation: &Operation) -> Option<String> {
+  find_primary_response(registry.spec(), operation)
     .and_then(|resp| extract_schema_name_from_response(&resp))
-    .map(|s| to_rust_type_name(&s))
+    .map(|s| registry.rust_name(&s))
 }
 
 pub fn extract_all_response_content_types(spec: &Spec, operation: &Operation) -> Vec<String> {
@@ -36,7 +40,8 @@ pub fn extract_all_response_content_types(spec: &Spec, operation: &Operation) ->
     .unwrap_or_default()
 }
 
-pub fn extract_all_response_types(spec: &Spec, operation: &Operation) -> ResponseTypes {
+pub fn extract_all_response_types(registry: &SchemaRegistry, operation: &Operation) -> ResponseTypes {
+  let spec = registry.spec();
   let mut success_set = HashSet::new();
   let mut error_set = HashSet::new();
 
@@ -51,7 +56,7 @@ pub fn extract_all_response_types(spec: &Spec, operation: &Operation) -> Respons
     if let Ok(resp) = resp_ref.resolve(spec)
       && let Some(schema_name) = extract_schema_name_from_response(&resp)
     {
-      let rust_name = to_rust_type_name(&schema_name);
+      let rust_name = registry.rust_name(&schema_name);
       if is_success_code(code) {
         success_set.insert(rust_name);
       } else if is_error_code(code) {

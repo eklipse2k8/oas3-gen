@@ -28,6 +28,11 @@ Operations declared under `webhooks` appear only in server output. In the petsto
 `petAdopted` webhook generates the `pet_adopted()` trait method and the
 `/webhooks/petAdopted` route, while client output omits it.
 
+Each operation inherits its path item's parameters, including on webhooks and
+callbacks. An operation can override a parameter by declaring the same name and
+location. If a webhook or callback route has no segment for a path parameter,
+`oas3-gen` omits that field and reports a warning with `--verbose`.
+
 ### Path Item References
 
 OpenAPI 3.1 allows an entry under `paths` or `webhooks` to reference a reusable Path
@@ -86,14 +91,16 @@ how generated servers extract repeated query keys.
 
 When a parameter sets `explode: false`, all items travel in a single `name=value` pair,
 joined by `,` (`form`), a space (`spaceDelimited`), or `|` (`pipeDelimited`).
-`oas3-gen` attaches a `serde_with` adapter to join and split them. In the petstore,
-`listPets` declares `tags` with `style: form` and `explode: false`:
+`oas3-gen` attaches a `serde_with` adapter to join and split them. The adapter is typed by
+the item, so an array of enums, integers, or strings joins each item through `Display` and
+splits it through `FromStr`. In the petstore, `listPets` declares `tags` with `style: form`
+and `explode: false`:
 
 ```rust
 pub struct ListPetsRequestQuery {
     /* ... */
     /// Only return pets that carry every listed tag
-    #[serde_as(as = "Option<oas3_gen_support::StringWithCommaSeparator>")]
+    #[serde_as(as = "Option<oas3_gen_support::StringWithCommaSeparator<String>>")]
     pub tags: Option<Vec<String>>,
 }
 ```

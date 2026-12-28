@@ -5,14 +5,21 @@ use std::{
 
 use http::Method;
 use indexmap::IndexMap;
-use oas3::{Spec, spec::Operation};
+use itertools::Itertools as _;
+use oas3::{
+  Spec,
+  spec::{Operation, Parameter, ParameterIn, PathItem},
+};
 
-use crate::generator::{
-  ast::OperationKind,
-  naming::{
-    identifiers::{ensure_unique_snake_case_id, to_rust_field_name},
-    operations::{compute_stable_id, trim_common_affixes},
+use crate::{
+  generator::{
+    ast::{OperationKind, ParameterLocation, ParsedPath},
+    naming::{
+      identifiers::{ensure_unique_snake_case_id, to_rust_field_name},
+      operations::{compute_stable_id, trim_common_affixes},
+    },
   },
+  utils::schema_ext::SchemaExtIters as _,
 };
 
 /// Metadata for a single API operation extracted from an OpenAPI specification.
@@ -31,6 +38,10 @@ pub struct OperationEntry {
   pub path: String,
   /// The original OpenAPI operation definition.
   pub operation: Rc<Operation>,
+  /// Effective path-item and operation parameters, shared by reachability and conversion.
+  pub parameters: Vec<Parameter>,
+  /// Webhook or callback parameters that have no corresponding path segment.
+  pub unroutable: Vec<String>,
   /// Whether this is a standard HTTP operation or a webhook.
   pub kind: OperationKind,
 }
@@ -100,55 +111,74 @@ struct RegistrationContext {
 }
 
 impl RegistrationContext {
-  /// Registers an operation entry with its stable ID as the key.
-  fn register(&mut self, entry: OperationEntry) {
-    self.entries.insert(entry.stable_id.clone(), entry);
-  }
-
-  /// Registers `operation` under a stable ID made unique from `base_id`, unless
-  /// `filter` rejects `base_id`.
-  fn register_accepted(
+  /// Registers the selected operations with the parameters declared on their path item.
+  fn register_path(
     &mut self,
-    filter: &OperationFilter,
-    base_id: &str,
-    method: &Method,
-    path: String,
-    operation: &Operation,
+    spec: &Spec,
+    item: &PathItem,
     kind: OperationKind,
+    path: &str,
+    fallback_id: Option<&str>,
+    accepts: impl Fn(&str) -> bool,
   ) {
-    if !filter.accepts(base_id) {
-      return;
+    for (method, operation) in item.methods() {
+      let base = compute_stable_id(method.as_str(), path, operation.operation_id.as_deref().or(fallback_id));
+      if !accepts(&base) {
+        continue;
+      }
+      let stable_id = ensure_unique_snake_case_id(&base, |id| self.entries.contains_key(id));
+      let mut parameters = Self::parameters(spec, item, operation);
+      let mut unroutable = vec![];
+      if kind != OperationKind::Http {
+        let segments = ParsedPath::extract_template_params(path).collect::<HashSet<_>>();
+        parameters.retain(|param| {
+          if param.location == ParameterIn::Path && !segments.contains(param.name.as_str()) {
+            unroutable.push(param.name.clone());
+            return false;
+          }
+          true
+        });
+      }
+      self.entries.insert(
+        stable_id.clone(),
+        OperationEntry {
+          stable_id,
+          method,
+          path: path.to_owned(),
+          operation: Rc::new(operation.clone()),
+          kind,
+          parameters,
+          unroutable,
+        },
+      );
     }
-
-    self.register_unique(base_id, method, path, operation, kind);
   }
 
-  /// Registers `operation` under a stable ID made unique from `base_id`.
-  fn register_unique(
-    &mut self,
-    base_id: &str,
-    method: &Method,
-    path: String,
-    operation: &Operation,
-    kind: OperationKind,
-  ) {
-    let stable_id = ensure_unique_snake_case_id(base_id, |id| self.contains_id(id));
-
-    self.register(OperationEntry {
-      stable_id,
-      method: method.clone(),
-      path,
-      operation: Rc::new(operation.clone()),
-      kind,
-    });
-  }
-
-  /// Returns whether the given ID is already registered.
-  fn contains_id<S>(&self, id: S) -> bool
-  where
-    S: AsRef<str>,
-  {
-    self.entries.contains_key(id.as_ref())
+  /// The last declaration wins. Header names are case insensitive.
+  fn parameters(spec: &Spec, item: &PathItem, operation: &Operation) -> Vec<Parameter> {
+    let mut parameters = item
+      .parameters
+      .iter()
+      .chain(&operation.parameters)
+      .rev()
+      .resolve_all(spec)
+      .filter(|param| {
+        param.location != ParameterIn::Header
+          || !["Accept", "Content-Type", "Authorization"]
+            .iter()
+            .any(|name| param.name.eq_ignore_ascii_case(name))
+      })
+      .unique_by(|param| {
+        let name = if param.location == ParameterIn::Header {
+          param.name.to_ascii_lowercase()
+        } else {
+          param.name.clone()
+        };
+        (ParameterLocation::from(param.location), name)
+      })
+      .collect::<Vec<_>>();
+    parameters.reverse();
+    parameters
   }
 
   /// Simplifies all registered keys by removing common prefixes and suffixes.
@@ -200,9 +230,10 @@ impl HttpOperationSource {
 
 impl OperationSource for HttpOperationSource {
   fn ingest(&self, context: &mut RegistrationContext, filter: &OperationFilter) {
-    for (path, method, operation) in self.spec.operations() {
-      let base_id = compute_stable_id(method.as_str(), &path, operation.operation_id.as_deref());
-      context.register_accepted(filter, &base_id, &method, path, operation, OperationKind::Http);
+    for (path, item) in self.spec.paths.iter().flatten() {
+      context.register_path(&self.spec, item, OperationKind::Http, path, None, |id| {
+        filter.accepts(id)
+      });
     }
   }
 }
@@ -222,18 +253,10 @@ impl WebhookOperationSource {
 impl OperationSource for WebhookOperationSource {
   fn ingest(&self, context: &mut RegistrationContext, filter: &OperationFilter) {
     for (name, path_item) in &self.spec.webhooks {
-      for (method, operation) in path_item.methods() {
-        let display_path = format!("webhooks/{name}");
-        let base_id = compute_stable_id(method.as_str(), &display_path, operation.operation_id.as_deref());
-        context.register_accepted(
-          filter,
-          &base_id,
-          &method,
-          display_path,
-          operation,
-          OperationKind::Webhook,
-        );
-      }
+      let path = format!("webhooks/{name}");
+      context.register_path(&self.spec, path_item, OperationKind::Webhook, &path, None, |id| {
+        filter.accepts(id)
+      });
     }
   }
 }
@@ -281,23 +304,14 @@ impl OperationSource for CallbackOperationSource {
             format!("callbacks/{owner}/{name}")
           };
 
-          for (callback_method, callback_operation) in path_item.methods() {
-            let base_id = compute_stable_id(
-              callback_method.as_str(),
-              display_path.as_str(),
-              Some(callback_operation.operation_id.as_deref().unwrap_or(&fallback_id)),
-            );
-            if !filter.accepts_callback(&owner_id, &base_id) {
-              continue;
-            }
-            context.register_unique(
-              &base_id,
-              &callback_method,
-              display_path.clone(),
-              callback_operation,
-              OperationKind::Callback,
-            );
-          }
+          context.register_path(
+            &self.spec,
+            path_item,
+            OperationKind::Callback,
+            &display_path,
+            Some(&fallback_id),
+            |id| filter.accepts_callback(&owner_id, id),
+          );
         }
       }
     }

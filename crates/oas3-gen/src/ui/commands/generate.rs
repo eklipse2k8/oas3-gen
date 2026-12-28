@@ -445,7 +445,7 @@ impl<'a> GenerateLogger<'a> {
 
     let mut printed_header = false;
     for warning in &stats.warnings {
-      let should_print = warning.is_skipped_item() || self.config.verbose;
+      let should_print = warning.is_always_shown() || self.config.verbose;
       if !should_print {
         continue;
       }

@@ -1,7 +1,7 @@
 use oas3_gen::generator::CollectionTypePolicy;
 use rstest::rstest;
 
-use super::{convert, field};
+use super::{convert, enum_signature, field};
 
 #[rstest]
 fn property_schemas_resolve_to_rust_types() {
@@ -9,7 +9,7 @@ fn property_schemas_resolve_to_rust_types() {
   assert_eq!(
     converted.fields("Holder"),
     [
-      "titled: Option<CustomType>",
+      "titled: Option<serde_json::Value>",
       "titled_string: Option<String>",
       "float: Option<f32>",
       "null: Option<()>",
@@ -31,6 +31,23 @@ fn property_schemas_resolve_to_rust_types() {
       "summary: Option<Summary>",
     ]
   );
+}
+
+#[rstest]
+fn unhashable_arrays_use_vectors_before_building_helpers() {
+  let converted = convert(spec!("postprocess/unique_items.json"), config!());
+  let holder = converted.struct_def("Holder");
+  for (name, expected) in [
+    ("entries", "Option<Vec<Item>>"),
+    ("weights", "Option<Vec<f64>>"),
+    ("set_of_maps", "Option<Vec<indexmap::IndexMap<String, String>>>"),
+    ("set_of_sets", "Option<Vec<indexmap::IndexSet<Color>>>"),
+    ("map_of_obj_sets", "Option<indexmap::IndexMap<String, Vec<Item>>>"),
+  ] {
+    let field = field(holder, name);
+    assert_eq!(field.rust_type.to_rust_type(), expected);
+    assert_eq!(field.serde_as_attr, None);
+  }
 }
 
 #[rstest]
@@ -59,5 +76,35 @@ fn hashed_collection_policy_emits_std_collections() {
     field(converted.struct_def("Holder"), "unique").serde_as_attr,
     None,
     "hashed arrays drop the uniqueness check"
+  );
+}
+
+#[rstest]
+fn nullable_and_single_const_components_get_definitions() {
+  let converted = convert(spec!("converter/wrapper_components.json"), config!());
+  assert_eq!(
+    converted.declarations(),
+    [
+      "struct Pet",
+      "type OnlyPet = Pet",
+      "type OnlyCount = i64",
+      "type MaybePet = Option<Pet>",
+      "type MaybeText = Option<String>",
+      "type MaybeMaybePet = Option<Pet>",
+      "type CycleA = serde_json::Value",
+      "type CycleB = serde_json::Value",
+      "enum Layout",
+      "struct Holder",
+    ]
+  );
+  assert_eq!(enum_signature(converted.enum_def("Layout")), "Layout { Value1 }");
+  assert_eq!(
+    converted.fields("Holder"),
+    [
+      "only_pet: Pet",
+      "count: i64",
+      "pet: Option<Pet>",
+      "layout: Option<Layout>"
+    ]
   );
 }

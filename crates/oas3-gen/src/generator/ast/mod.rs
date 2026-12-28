@@ -91,10 +91,19 @@ pub struct FileHeaderNode {
 }
 
 /// Discriminated enum variant mapping
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, bon::Builder)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
 pub struct DiscriminatedVariant {
+  /// The tags that select the variant. Variants that share one are tried in order.
   #[builder(default)]
   pub discriminator_values: Vec<String>,
+  /// Whether the variant is tried when the tag is missing or selects no variant.
+  #[builder(default)]
+  pub untagged: bool,
+  /// The JSON scalar that the variant stands for, when it holds no payload.
+  pub constant: Option<Value>,
+  /// Whether `Default` constructs this variant instead of the first one.
+  #[builder(default)]
+  pub default: bool,
   pub variant_name: EnumVariantToken,
   pub type_name: TypeRef,
   /// How the member travels, when the enum is a union of frame types.
@@ -121,6 +130,9 @@ pub struct DiscriminatedEnumDef {
   #[builder(default)]
   pub docs: Documentation,
   pub discriminator_field: String,
+  /// Whether a tag can be a number or boolean, whose JSON text the variants list.
+  #[builder(default)]
+  pub scalar_tags: bool,
   #[builder(default)]
   pub variants: Vec<DiscriminatedVariant>,
   pub fallback: Option<DiscriminatedVariant>,
@@ -136,11 +148,40 @@ pub struct DiscriminatedEnumDef {
 impl DiscriminatedEnumDef {
   #[must_use]
   pub fn default_variant(&self) -> Option<&DiscriminatedVariant> {
-    self.fallback.as_ref().or_else(|| self.variants.first())
+    self
+      .fallback
+      .as_ref()
+      .or_else(|| self.variants.iter().find(|variant| variant.default))
+      .or_else(|| self.variants.first())
   }
 
   pub fn all_variants(&self) -> impl Iterator<Item = &DiscriminatedVariant> {
     self.variants.iter().chain(self.fallback.as_ref())
+  }
+
+  /// Groups JSON tags and SSE event names by the variants that accept each one, in dispatch order.
+  #[must_use]
+  pub fn variants_by_tag(&self) -> IndexMap<&str, Vec<&DiscriminatedVariant>> {
+    let mut tags = IndexMap::<_, Vec<_>>::new();
+    for variant in self.all_variants() {
+      for tag in &variant.discriminator_values {
+        tags.entry(tag.as_str()).or_default().push(variant);
+      }
+    }
+    tags
+  }
+
+  /// Discards branches with no event name and their constructors from an SSE frame union.
+  pub fn retain_tagged(&mut self) {
+    self.variants.retain(|variant| !variant.discriminator_values.is_empty());
+    let tagged = self
+      .variants
+      .iter()
+      .map(|variant| &variant.variant_name)
+      .collect::<BTreeSet<_>>();
+    self
+      .methods
+      .retain(|method| tagged.contains(method.kind.variant_name()));
   }
 }
 
@@ -451,6 +492,24 @@ impl RustType {
     }
   }
 
+  /// The types that the definition's fields, variants, or alias target hold.
+  pub fn held_types(&self) -> Box<dyn Iterator<Item = &TypeRef> + '_> {
+    match self {
+      RustType::Struct(def) => Box::new(def.fields.iter().map(|field| &field.rust_type)),
+      RustType::Enum(def) => Box::new(
+        def
+          .variants
+          .iter()
+          .filter_map(|variant| variant.content.tuple_types())
+          .flatten(),
+      ),
+      RustType::TypeAlias(def) => Box::new(std::iter::once(&def.target)),
+      RustType::DiscriminatedEnum(def) => Box::new(def.all_variants().map(|variant| &variant.type_name)),
+      RustType::ResponseEnum(_) => Box::new(std::iter::empty()),
+      RustType::ResponseUnion(def) => Box::new(def.variants.iter().map(|variant| &variant.rust_type)),
+    }
+  }
+
   pub fn type_priority(&self) -> u8 {
     match self {
       RustType::Struct(_) => 0,
@@ -559,7 +618,7 @@ impl OperationInfo {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ParameterLocation {
   #[default]
   Path,
@@ -883,6 +942,18 @@ pub enum EnumMethodKind {
   },
 }
 
+impl EnumMethodKind {
+  /// The variant that the constructor builds.
+  pub fn variant_name(&self) -> &EnumVariantToken {
+    match self {
+      Self::SimpleConstructor { variant_name, .. } | Self::ParameterizedConstructor { variant_name, .. } => {
+        variant_name
+      }
+      Self::KnownValueConstructor { wrapper_variant, .. } => wrapper_variant,
+    }
+  }
+}
+
 impl Default for EnumMethodKind {
   fn default() -> Self {
     Self::SimpleConstructor {
@@ -908,6 +979,8 @@ pub struct EnumDef {
   pub methods: Vec<EnumMethod>,
   #[builder(default)]
   pub serde_mode: SerdeMode,
+  /// Renders `Display` and `FromStr`, for a value enum or a union whose every variant wraps one
+  /// text-displayable value
   #[builder(default)]
   pub generate_display: bool,
   pub scalar_repr: Option<RustPrimitive>,
@@ -917,6 +990,10 @@ pub struct EnumDef {
   /// holding any string the spec doesn't list
   #[builder(default)]
   pub non_exhaustive: bool,
+  /// Whether a `uniqueItems` set holds this enum, so it derives `Eq` and `Hash` beyond the
+  /// simple enums that always do
+  #[builder(default)]
+  pub hashable: bool,
 }
 
 impl EnumDef {
@@ -1002,6 +1079,9 @@ pub struct VariantDef {
   /// JSON type of the value this unit variant stands for; `String` for payload variants
   #[builder(default)]
   pub value_kind: ValueKind,
+  /// Whether parsing a number must preserve the text a string branch could accept.
+  #[builder(default)]
+  pub preserve_text: bool,
 }
 
 impl VariantDef {
@@ -1035,11 +1115,6 @@ impl VariantDef {
   #[must_use]
   pub fn single_wrapped_type(&self) -> Option<&TypeRef> {
     self.content.single_type()
-  }
-
-  #[must_use]
-  pub fn unboxed_type_name(&self) -> Option<String> {
-    self.content.single_type().map(TypeRef::unboxed_base_type_name)
   }
 }
 

@@ -122,6 +122,10 @@ pub enum GenerationWarning {
   DiscriminatorMappingFailed { schema_name: String, message: String },
   #[strum(to_string = "Security scheme '{scheme_name}' gets no credentials: {reason}")]
   UnsupportedSecurityScheme { scheme_name: String, reason: String },
+  #[strum(to_string = "{location} refers to missing schema '{target}' and is generated as serde_json::Value")]
+  UnresolvedSchemaRef { location: String, target: String },
+  #[strum(to_string = "{location} refers to missing schema '{target}' and is ignored")]
+  UnresolvedSchemaMapping { location: String, target: String },
 }
 
 impl GenerationWarning {
@@ -145,5 +149,13 @@ impl GenerationWarning {
       self,
       Self::SchemaConversionFailed { .. } | Self::OperationConversionFailed { .. }
     )
+  }
+
+  pub fn is_always_shown(&self) -> bool {
+    self.is_skipped_item()
+      || matches!(
+        self,
+        Self::UnresolvedSchemaRef { .. } | Self::UnresolvedSchemaMapping { .. }
+      )
   }
 }

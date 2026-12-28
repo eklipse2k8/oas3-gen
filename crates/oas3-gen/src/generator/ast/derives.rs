@@ -104,7 +104,7 @@ impl DerivesProvider for EnumDef {
       derives.insert(DeriveTrait::Default);
     }
 
-    if self.is_simple() {
+    if self.is_simple() || self.hashable {
       derives.insert(DeriveTrait::Eq);
       derives.insert(DeriveTrait::Hash);
     }

@@ -1,0 +1,55 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Delimited parameters", "version": "1.0.0" },
+  "paths": {
+    "/items": {
+      "get": {
+        "operationId": "listItems",
+        "parameters": [
+          { "name": "status", "in": "query", "required": true, "explode": false, "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Status" } } },
+          { "name": "ids", "in": "query", "explode": false, "schema": { "type": "array", "items": { "type": "integer" } } },
+          { "name": "names", "in": "query", "explode": false, "style": "spaceDelimited", "schema": { "type": "array", "items": { "type": "string" } } },
+          { "name": "codes", "in": "query", "explode": false, "style": "pipeDelimited", "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Status" } } }
+        ],
+        "responses": { "204": { "description": "listed" } }
+      }
+    },
+    "/uploads": {
+      "patch": {
+        "operationId": "resumeUpload",
+        "requestBody": {
+          "content": { "application/partial-upload": { "schema": { "type": "string", "format": "binary" } } }
+        },
+        "responses": { "204": { "description": "resumed" } }
+      }
+    },
+    "/uploads/{id}/sidecar": {
+      "put": {
+        "operationId": "uploadSidecar",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/xml": { "schema": { "type": "string", "format": "binary" } } }
+        },
+        "responses": { "204": { "description": "stored" } }
+      }
+    },
+    "/notes": {
+      "put": {
+        "operationId": "replaceNote",
+        "requestBody": {
+          "required": true,
+          "content": { "application/xml": { "schema": { "type": "string" } } }
+        },
+        "responses": { "204": { "description": "replaced" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Status": { "type": "string", "enum": ["open", "closed"] }
+    }
+  }
+}

@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 use oas3::{
   Spec,
-  spec::{Discriminator, ObjectSchema, Operation, Schema, SchemaTypeSet},
+  spec::{Discriminator, ObjectSchema, Schema, SchemaTypeSet},
 };
-use petgraph::{algo::kosaraju_scc, graphmap::DiGraphMap, visit::Dfs};
+use petgraph::{algo::kosaraju_scc, graphmap::DiGraphMap};
 
 use crate::{
   generator::{
@@ -15,25 +15,22 @@ use crate::{
       identifiers::to_rust_type_name,
       name_index::{ScanResult, TypeNameIndex},
     },
-    operation_registry::OperationRegistry,
+    operation_registry::{OperationEntry, OperationRegistry},
   },
   utils::{
-    SchemaExt, SchemaInspect, SchemaMap, SchemaRefName, SchemaResolveExt, SchemaSet, UnionFingerprints,
-    extract_union_fingerprint, parse_schema_ref_path, schema_ext::SchemaExtIters,
+    HeadersExt as _, SchemaExt, SchemaInspect, SchemaMap, SchemaRefName, SchemaResolveExt, SchemaSet,
+    UnionFingerprints, alias_target, extract_union_fingerprint, parse_schema_ref_path, refs::resolve_schema_refs,
+    schema_ext::SchemaExtIters,
   },
 };
 
-/// Identifies how a schema maps to a discriminator value in a polymorphic hierarchy.
-///
-/// In OpenAPI discriminator mappings, child schemas are identified by a specific
-/// property value. This structure captures that relationship for code generation
-/// of tagged unions.
-#[derive(Debug, Clone)]
-pub struct DiscriminatorMapping {
-  /// The name of the property used as the discriminator (e.g., `"petType"`).
-  pub field_name: String,
-  /// The string value that identifies this schema in the discriminator (e.g., `"cat"`).
-  pub field_value: String,
+/// How a payload struct represents its discriminator across all the unions that use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscriminatorMapping {
+  /// Every mapping selects the payload with the same field and value.
+  Fixed { field_name: String, field_value: String },
+  /// The wire value depends on the declaring union or the input.
+  Variable,
 }
 
 /// A flattened schema resulting from merging inheritance hierarchies.
@@ -118,6 +115,7 @@ impl MergeAccumulator {
 #[derive(Debug)]
 pub struct SchemaRegistry {
   schemas: SchemaMap,
+  component_names: BTreeMap<String, String>,
   merged_schemas: IndexMap<String, MergedSchema>,
   discriminator_parents: IndexMap<String, String>,
   dependencies: IndexMap<String, SchemaSet>,
@@ -139,11 +137,12 @@ impl SchemaRegistry {
   ///
   /// [`initialize`]: SchemaRegistry::initialize
   pub fn new(spec: &Spec, stats: &mut GenerationStats) -> Self {
+    let spec = resolve_schema_refs(spec, stats);
     let mut schemas = SchemaMap::new();
 
     if let Some(components) = &spec.components {
       for (name, schema_ref) in &components.schemas {
-        match schema_ref.resolve_object(spec) {
+        match schema_ref.resolve_object(&spec) {
           Ok(schema) => {
             schemas.insert(name.clone(), schema);
           }
@@ -157,16 +156,19 @@ impl SchemaRegistry {
       }
     }
 
-    Self {
-      schemas: schemas.clone(),
+    let mut registry = Self {
+      component_names: TypeNameIndex::component_names(&schemas),
+      schemas,
       merged_schemas: IndexMap::new(),
       discriminator_parents: IndexMap::new(),
       dependencies: IndexMap::new(),
       cyclic_schemas: SchemaSet::new(),
-      discriminator_cache: Self::build_discriminator_cache(&schemas, stats),
+      discriminator_cache: IndexMap::new(),
       inheritance_depths: IndexMap::new(),
-      spec: spec.clone(),
-    }
+      spec,
+    };
+    registry.build_discriminator_cache(stats);
+    registry
   }
 
   /// Fully initializes the registry for code generation.
@@ -198,6 +200,16 @@ impl SchemaRegistry {
   /// Returns a reference to the OpenAPI specification.
   pub fn spec(&self) -> &Spec {
     &self.spec
+  }
+
+  /// The name to use for a definition when two component keys would emit the same Rust type.
+  pub fn definition_name<'a>(&'a self, name: &'a str) -> &'a str {
+    self.component_names.get(name).map_or(name, String::as_str)
+  }
+
+  /// The Rust identifier for a component, independent of the document key used for lookup.
+  pub fn rust_name(&self, name: &str) -> String {
+    to_rust_type_name(self.definition_name(name))
   }
 
   /// Returns a raw schema by name.
@@ -254,47 +266,53 @@ impl SchemaRegistry {
     self.discriminator_parents.get(name).map(String::as_str)
   }
 
-  /// Returns the discriminator mapping for a schema.
-  ///
-  /// Returns the property name and value that identifies this schema
-  /// in a discriminated union, if it participates in one.
+  /// Returns how the payload handles the tag values that select it.
   pub fn mapping(&self, schema_name: &str) -> Option<&DiscriminatorMapping> {
-    self.discriminator_cache.get(schema_name)
+    self.discriminator_cache.get(&self.alias_target(schema_name))
   }
 
-  /// Returns the effective discriminator mapping for a schema in OpenAPI format.
-  ///
-  /// If the schema has an explicit `mapping`, returns it directly. Otherwise,
-  /// reconstructs the mapping from the discriminator cache (which may contain
-  /// mappings synthesized from `const` values). The returned map is in the
-  /// format expected by OpenAPI: `(discriminator_value -> $ref_path)`.
-  ///
-  /// Returns `None` if no mapping (explicit or implicit) is available.
-  pub fn effective_mapping(&self, schema: &ObjectSchema) -> Option<IndexMap<String, String>> {
-    let discriminator = schema.discriminator.as_ref()?;
+  /// Returns the component schema that each value in a discriminator's `mapping` selects, in
+  /// mapping order. A value that names no component schema is left out.
+  pub fn mapping_targets(discriminator: &Discriminator) -> IndexMap<String, String> {
+    discriminator
+      .mapping
+      .iter()
+      .flatten()
+      .filter_map(|(value, target)| Some((value.clone(), parse_schema_ref_path(target)?)))
+      .collect()
+  }
 
-    if let Some(mapping) = &discriminator.mapping {
-      return Some(
-        mapping
-          .iter()
-          .map(|(key, value)| (key.clone(), value.clone()))
-          .collect(),
-      );
+  /// Returns the component that `name` stands for once components that are only a `$ref` to
+  /// another are followed.
+  pub fn alias_target(&self, name: &str) -> String {
+    self.spec.components.as_ref().map_or_else(
+      || name.to_string(),
+      |components| alias_target(&components.schemas, name),
+    )
+  }
+
+  /// Returns the component schemas that the enum generated for a polymorphic base
+  /// dispatches to, in mapping order.
+  ///
+  /// The result is empty for a schema that isn't a base, for a union, and for the
+  /// child of another base, none of which are generated as a base enum.
+  pub fn subtypes(&self, name: &str) -> SchemaSet {
+    let is_union = self
+      .get(name)
+      .is_some_and(|schema| schema.has_union() && !schema.has_intersection());
+    if is_union || self.parent(name).is_some() {
+      return SchemaSet::new();
     }
 
-    let synthesized = schema.union_variants().try_fold(IndexMap::new(), |mut acc, variant| {
-      let Some(ref_path) = variant.ref_path() else {
-        return Some(acc);
-      };
-      let name = parse_schema_ref_path(ref_path)?;
-      let dm = self.discriminator_cache.get(&name)?;
-      (dm.field_name == discriminator.property_name).then(|| {
-        acc.insert(dm.field_value.clone(), ref_path.to_owned());
-        acc
-      })
-    })?;
-
-    (!synthesized.is_empty()).then_some(synthesized)
+    self
+      .resolved(name)
+      .filter(|schema| schema.is_discriminated_base_type())
+      .and_then(|schema| schema.discriminator.as_ref())
+      .map(Self::mapping_targets)
+      .into_iter()
+      .flat_map(IndexMap::into_values)
+      .filter(|subtype| self.contains(subtype))
+      .collect()
   }
 
   /// Checks if a schema participates in a dependency cycle.
@@ -323,7 +341,7 @@ impl SchemaRegistry {
   /// Creates a type reference for a named schema, applying `Box` wrapping if the
   /// schema participates in a dependency cycle.
   pub fn type_ref(&self, schema_name: &str) -> TypeRef {
-    let mut type_ref = TypeRef::new(to_rust_type_name(schema_name));
+    let mut type_ref = TypeRef::new(self.rust_name(schema_name));
     if self.is_cyclic(schema_name) {
       type_ref = type_ref.with_boxed();
     }
@@ -386,61 +404,29 @@ impl SchemaRegistry {
   /// Recursively collects all named schema references from a schema.
   ///
   /// Traverses properties, composition keywords (`all_of`, `one_of`, `any_of`),
-  /// array items, and inline objects to identify every schema that the
+  /// array and tuple items, and inline objects to identify every schema that the
   /// given schema depends on.
   ///
   /// Union fingerprints are used to identify named union types that may
   /// be referenced via `one_of` or `any_of` composition.
   #[allow(clippy::self_only_used_in_recursion)]
   pub fn collect(&self, schema: &ObjectSchema, union_fingerprints: &UnionFingerprints) -> SchemaSet {
-    let mut refs = SchemaSet::new();
+    let nested = schema
+      .properties
+      .values()
+      .chain(schema.union_variants())
+      .chain(&schema.all_of)
+      .chain(schema.items.as_deref())
+      .chain(&schema.prefix_items)
+      .chain(&schema.additional_properties);
+    let named_unions = [&schema.one_of, &schema.any_of]
+      .into_iter()
+      .filter_map(|variants| union_fingerprints.get(&extract_union_fingerprint(variants)));
 
-    for prop_schema in schema.properties.values() {
-      if let Some(ref_name) = prop_schema.schema_ref_name() {
-        refs.insert(ref_name);
-      }
-      if let Some(inline) = prop_schema.as_inline() {
-        refs.extend(self.collect(inline, union_fingerprints));
-      }
-    }
-
-    for schema_ref in schema.union_variants().chain(&schema.all_of) {
-      if let Some(ref_name) = schema_ref.schema_ref_name() {
-        refs.insert(ref_name);
-      }
-      if let Some(inline) = schema_ref.as_inline() {
-        refs.extend(self.collect(inline, union_fingerprints));
-      }
-    }
-
-    for variants in [&schema.one_of, &schema.any_of] {
-      let fingerprint = extract_union_fingerprint(variants);
-      if !fingerprint.is_empty()
-        && let Some(name) = union_fingerprints.get(&fingerprint)
-      {
-        refs.insert(name.clone());
-      }
-    }
-
-    if let Some(items) = schema.items.as_deref() {
-      if let Some(ref_name) = items.schema_ref_name() {
-        refs.insert(ref_name);
-      }
-      if let Some(inline) = items.as_inline() {
-        refs.extend(self.collect(inline, union_fingerprints));
-      }
-    }
-
-    if let Some(additional) = &schema.additional_properties {
-      if let Some(ref_name) = additional.schema_ref_name() {
-        refs.insert(ref_name);
-      }
-      if let Some(inline) = additional.as_inline() {
-        refs.extend(self.collect(inline, union_fingerprints));
-      }
-    }
-
-    refs
+    nested
+      .flat_map(|schema_ref| self.collect_ref(schema_ref, union_fingerprints))
+      .chain(named_unions.cloned())
+      .collect()
   }
 
   /// Collects named references from a schema reference.
@@ -495,31 +481,62 @@ impl SchemaRegistry {
   /// in operation parameters, request bodies, and responses. Returns
   /// the complete set of schemas that are transitively reachable.
   ///
+  /// Using a polymorphic base as a type also reaches its subtypes, since
+  /// a value can be any of them. Inheriting from the base doesn't, so a
+  /// child never pulls in its siblings.
+  ///
   /// Unreachable schemas can be excluded from code generation to
   /// reduce output size.
   pub fn reachable(&self, operation_registry: &OperationRegistry, union_fingerprints: &UnionFingerprints) -> SchemaSet {
-    let initial_refs = operation_registry
+    let mut pending = operation_registry
       .operations()
-      .flat_map(|entry| self.collect_refs_from_operation(&entry.operation, union_fingerprints))
-      .collect::<SchemaSet>();
-
-    let graph = DiGraphMap::<&str, ()>::from_edges(
-      self
-        .dependencies
-        .iter()
-        .flat_map(|(node, deps)| deps.iter().map(move |dep| (node.as_str(), dep.as_str()))),
-    );
-
-    let mut expanded = initial_refs.clone();
-    for start in &initial_refs {
-      if graph.contains_node(start.as_str()) {
-        let mut dfs = Dfs::new(&graph, start.as_str());
-        while let Some(node) = dfs.next(&graph) {
-          expanded.insert(node.to_string());
-        }
+      .flat_map(|entry| self.collect_refs_from_operation(entry, union_fingerprints))
+      .map(|name| (name, true))
+      .collect::<Vec<_>>();
+    let mut reached = SchemaSet::new();
+    let mut expanded = HashSet::new();
+    while let Some((name, as_type)) = pending.pop() {
+      let Some(dependencies) = self.dependencies.get(&name) else {
+        continue;
+      };
+      if as_type && expanded.insert(name.clone()) {
+        pending.extend(self.subtypes(&name).into_iter().map(|subtype| (subtype, true)));
+      }
+      if reached.insert(name.clone()) {
+        let parents = self.inherited_only(&name, union_fingerprints);
+        pending.extend(dependencies.iter().map(|dep| (dep.clone(), !parents.contains(dep))));
       }
     }
-    expanded
+    reached
+  }
+
+  /// Returns the components that a component inherits from without using them as a type.
+  ///
+  /// A parent that the merged schema also uses as a type, such as a `Pet` whose
+  /// `friend` is a `Pet`, is left out.
+  fn inherited_only(&self, name: &str, union_fingerprints: &UnionFingerprints) -> SchemaSet {
+    let parents = self.get(name).map(Self::parents).unwrap_or_default();
+    if parents.is_empty() {
+      return parents;
+    }
+
+    let types = self
+      .resolved(name)
+      .map(|schema| self.collect(schema, union_fingerprints))
+      .unwrap_or_default();
+    parents.difference(&types).cloned().collect()
+  }
+
+  /// Returns the components a schema inherits from, directly or in an inline `allOf` member.
+  fn parents(schema: &ObjectSchema) -> SchemaSet {
+    schema
+      .all_of
+      .iter()
+      .flat_map(|member| match member.as_inline() {
+        Some(inline) => Self::parents(inline),
+        None => member.schema_ref_name().into_iter().collect(),
+      })
+      .collect()
   }
 
   /// Computes final Rust names for all schemas and their variants.
@@ -527,7 +544,7 @@ impl SchemaRegistry {
   /// Delegates to [`TypeNameIndex`] to handle name collision resolution,
   /// case conversion, and variant naming for discriminated unions.
   pub fn scan_and_compute_names(&self) -> anyhow::Result<ScanResult> {
-    let index = TypeNameIndex::new(&self.schemas, &self.spec);
+    let index = TypeNameIndex::new(self);
     index.scan_and_compute_names()
   }
 
@@ -618,12 +635,7 @@ impl SchemaRegistry {
   /// returns the object directly.
   fn resolve_schema_ref<'a>(&'a self, schema_ref: &'a Schema) -> Option<&'a ObjectSchema> {
     if let Some(ref_path) = schema_ref.ref_path() {
-      let name = parse_schema_ref_path(ref_path)?;
-      return self
-        .merged_schemas
-        .get(&name)
-        .map(|m| &m.schema)
-        .or_else(|| self.schemas.get(&name));
+      return self.resolved(&parse_schema_ref_path(ref_path)?);
     }
     schema_ref.as_inline()
   }
@@ -640,105 +652,97 @@ impl SchemaRegistry {
       .find_map(|parent| parent.additional_properties.clone())
   }
 
-  /// Builds a cache of discriminator mappings from all schemas.
-  ///
-  /// Scans every schema for discriminator definitions and builds a reverse
-  /// lookup from child schema name to its discriminator property and value.
-  /// This enables code generation for tagged unions with proper variant
-  /// identification.
-  ///
-  /// Handles two cases:
-  /// 1. Explicit mappings from the discriminator's `mapping` field
-  /// 2. Implicit mappings inferred from `const` values on the discriminator
-  ///    property in each `oneOf`/`anyOf` variant schema
-  fn build_discriminator_cache(
-    schemas: &SchemaMap,
-    stats: &mut GenerationStats,
-  ) -> IndexMap<String, DiscriminatorMapping> {
-    let mut cache = IndexMap::new();
-
-    for (parent_name, schema) in schemas {
-      let Some(d) = &schema.discriminator else {
+  /// A payload can supply a fixed tag only if all its mappings agree. A union
+  /// that leaves a branch to its own tags also needs the field's actual value.
+  fn build_discriminator_cache(&mut self, stats: &mut GenerationStats) {
+    let mut mappings = IndexMap::new();
+    let mut implicit = HashSet::new();
+    for (name, schema) in &self.schemas {
+      let Some(discriminator) = &schema.discriminator else {
         continue;
       };
+      let property = &discriminator.property_name;
+      let targets = if discriminator.mapping.is_some() {
+        Self::mapping_targets(discriminator)
+      } else {
+        let Some(targets) = self.implicit_targets(name, schema, property, stats) else {
+          continue;
+        };
+        targets
+      };
 
-      if let Some(mapping) = &d.mapping {
-        for (val, ref_path) in mapping {
-          if let Some(schema_name) = parse_schema_ref_path(ref_path) {
-            cache.insert(
-              schema_name,
-              DiscriminatorMapping {
-                field_name: d.property_name.clone(),
-                field_value: val.clone(),
-              },
-            );
-          }
-        }
-        continue;
+      let mut selected = HashSet::new();
+      for (field_value, target) in targets {
+        let target = self.alias_target(&target);
+        selected.insert(target.clone());
+        let tag = DiscriminatorMapping::Fixed {
+          field_name: property.clone(),
+          field_value,
+        };
+        mappings
+          .entry(target)
+          .and_modify(|prior| {
+            if *prior != tag {
+              *prior = DiscriminatorMapping::Variable;
+            }
+          })
+          .or_insert(tag);
       }
-
-      Self::synthesize_implicit_mappings(parent_name, schema, d, schemas, stats, &mut cache);
+      for branch in schema.union_variants().filter_map(SchemaRefName::schema_ref_name) {
+        let target = self.alias_target(&branch);
+        if !selected.contains(&target) {
+          implicit.insert(target);
+        }
+      }
     }
-
-    cache
+    for (target, mapping) in &mut mappings {
+      if implicit.contains(target) {
+        *mapping = DiscriminatorMapping::Variable;
+      }
+    }
+    self.discriminator_cache = mappings;
   }
 
-  /// Synthesizes discriminator mappings from `const` values on variant schemas.
-  ///
-  /// When a discriminator has no explicit `mapping`, examines each `oneOf`/`anyOf`
-  /// variant's discriminator property for a `const` value. All variants must have
-  /// a unique string `const` value for synthesis to succeed. Records a warning
-  /// and skips synthesis on any failure (missing const, non-string const, duplicates).
-  fn synthesize_implicit_mappings(
+  /// A union can infer a mapping when each referenced branch fixes a distinct string tag.
+  fn implicit_targets(
+    &self,
     parent_name: &str,
     schema: &ObjectSchema,
-    discriminator: &Discriminator,
-    schemas: &SchemaMap,
+    property_name: &str,
     stats: &mut GenerationStats,
-    cache: &mut IndexMap<String, DiscriminatorMapping>,
-  ) {
-    let mut staged = IndexMap::new();
-    let mut seen_values = IndexSet::new();
-
-    for variant_name in schema.union_variants().filter_map(SchemaRefName::schema_ref_name) {
-      let warn = |msg: String| GenerationWarning::DiscriminatorMappingFailed {
+  ) -> Option<IndexMap<String, String>> {
+    let mut warn = |reason: String| {
+      stats.record_warning(GenerationWarning::DiscriminatorMappingFailed {
         schema_name: parent_name.to_owned(),
-        message: msg,
+        message: format!("cannot build implicit discriminator mapping: {reason}"),
+      });
+    };
+    let mut targets = IndexMap::new();
+    for variant_name in schema.union_variants().filter_map(SchemaRefName::schema_ref_name) {
+      let Some(variant_schema) = self.schemas.get(&variant_name) else {
+        warn(format!("variant '{variant_name}' not found in schemas"));
+        return None;
       };
-
-      let Some(variant_schema) = schemas.get(&variant_name) else {
-        stats.record_warning(warn(format!(
-          "cannot build implicit discriminator mapping: variant '{variant_name}' not found in schemas"
-        )));
-        return;
+      let Some(value) = Self::extract_const_discriminator_value(variant_schema, property_name) else {
+        let fixed = variant_schema
+          .properties
+          .get(property_name)
+          .and_then(Schema::as_inline)
+          .is_some_and(|property| property.declared_tags().len() == 1);
+        if !fixed {
+          warn(format!(
+            "variant '{variant_name}' has no string const value for property '{property_name}'"
+          ));
+        }
+        return None;
       };
-
-      let Some(const_value) = Self::extract_const_discriminator_value(variant_schema, &discriminator.property_name)
-      else {
-        stats.record_warning(warn(format!(
-          "cannot build implicit discriminator mapping: variant '{variant_name}' has no string const value for property '{}'",
-          discriminator.property_name
-        )));
-        return;
-      };
-
-      if !seen_values.insert(const_value.clone()) {
-        stats.record_warning(warn(format!(
-          "cannot build implicit discriminator mapping: duplicate const value '{const_value}' on variant '{variant_name}'"
-        )));
-        return;
+      if targets.contains_key(&value) {
+        warn(format!("duplicate const value '{value}' on variant '{variant_name}'"));
+        return None;
       }
-
-      staged.insert(
-        variant_name,
-        DiscriminatorMapping {
-          field_name: discriminator.property_name.clone(),
-          field_value: const_value,
-        },
-      );
+      targets.insert(value, variant_name);
     }
-
-    cache.extend(staged);
+    Some(targets)
   }
 
   /// Extracts the string `const` value from a schema's discriminator property.
@@ -819,17 +823,14 @@ impl SchemaRegistry {
   ///
   /// Scans parameters, request bodies, and responses to identify all
   /// schema references that an operation directly depends on.
-  fn collect_refs_from_operation(&self, operation: &Operation, union_fingerprints: &UnionFingerprints) -> SchemaSet {
+  fn collect_refs_from_operation(&self, entry: &OperationEntry, union_fingerprints: &UnionFingerprints) -> SchemaSet {
     let mut refs = SchemaSet::new();
 
-    for param in &operation.parameters {
-      if let Ok(resolved_param) = param.resolve(&self.spec)
-        && let Some(ref schema_ref) = resolved_param.schema
-      {
-        refs.extend(self.collect_ref(schema_ref, union_fingerprints));
-      }
+    for schema in entry.parameters.iter().filter_map(|param| param.schema.as_ref()) {
+      refs.extend(self.collect_ref(schema, union_fingerprints));
     }
 
+    let operation = &entry.operation;
     if let Some(ref request_body_ref) = operation.request_body
       && let Ok(request_body) = request_body_ref.resolve(&self.spec)
     {
@@ -843,6 +844,11 @@ impl SchemaRegistry {
     if let Some(ref responses) = operation.responses {
       for response_ref in responses.values() {
         if let Ok(response) = response_ref.resolve(&self.spec) {
+          for (_, header) in response.headers.declared(&self.spec) {
+            if let Some(schema) = &header.schema {
+              refs.extend(self.collect_ref(schema, union_fingerprints));
+            }
+          }
           for media_type in response.content.values() {
             if let Some(ref schema_ref) = media_type.schema {
               refs.extend(self.collect_ref(schema_ref, union_fingerprints));

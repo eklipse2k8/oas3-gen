@@ -166,7 +166,7 @@ impl MethodGenerator {
         self
           .context
           .graph()
-          .get(&base_name)
+          .get(self.context.cache().schema_name(&base_name)?)
           .filter(|schema| schema.has_enum_values())
           .map(|schema| schema.extract_enum_entries(spec))
       })
@@ -300,6 +300,7 @@ impl MethodGenerator {
   /// Checks the local cache first, then the shared schema cache, and finally
   /// attempts on-demand conversion from the schema registry. Returns `None`
   /// if the type is not a struct or cannot be found.
+  /// A discriminated base schema is emitted as an enum, so it has no struct to construct.
   fn resolve_struct_def(
     &self,
     type_ref: &TypeRef,
@@ -316,12 +317,13 @@ impl MethodGenerator {
       return Some(struct_def.clone());
     }
 
-    let schema = self.context.graph().get(&base_name)?;
-    if !schema.is_object() && schema.properties.is_empty() {
+    let component = self.context.cache().schema_name(&base_name)?.to_owned();
+    let schema = self.context.graph().get(&component)?;
+    if schema.is_discriminated_base_type() || (!schema.is_object() && schema.properties.is_empty()) {
       return None;
     }
 
-    let struct_result = self.struct_converter.convert_struct(&base_name, schema, None).ok()?;
+    let struct_result = self.struct_converter.convert_struct(&component, schema, None).ok()?;
 
     if let RustType::Struct(s) = struct_result.result {
       struct_cache.insert(base_name, s.clone());

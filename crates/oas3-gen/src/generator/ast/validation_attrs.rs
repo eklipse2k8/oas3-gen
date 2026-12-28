@@ -130,6 +130,18 @@ impl ValidationAttribute {
     })
   }
 
+  /// Whether the `validator` derive can check a value of `type_ref` against this rule.
+  #[must_use]
+  pub fn applies_to(&self, type_ref: &TypeRef) -> bool {
+    let is_collection = type_ref.is_array || type_ref.map_value.is_some();
+    match self {
+      Self::Nested => true,
+      Self::Email | Self::Url | Self::Regex(_) => type_ref.is_string_like(),
+      Self::Length { .. } => is_collection || type_ref.is_string_like(),
+      Self::Range { .. } | Self::MultipleOf(_) => !is_collection && type_ref.base_type.is_number(),
+    }
+  }
+
   pub fn length(min: Option<u64>, max: Option<u64>, is_required_non_empty: bool) -> Option<Self> {
     match (min, max) {
       (Some(min), Some(max)) => Some(Self::Length {

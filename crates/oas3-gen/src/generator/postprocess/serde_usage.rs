@@ -5,8 +5,8 @@ use petgraph::{Graph, graph::NodeIndex};
 
 use crate::generator::{
   ast::{
-    DerivesProvider, DiscriminatedEnumDef, EnumDef, EnumToken, FieldDef, OuterAttr, RustPrimitive, RustType,
-    SerdeAsFieldAttr, SerdeAttribute, SerdeImpl, SerdeMode, StructDef, StructKind, TypeRef,
+    DerivesProvider, DiscriminatedEnumDef, EnumDef, EnumToken, FieldCollection as _, FieldDef, OuterAttr,
+    RustPrimitive, RustType, SerdeAsFieldAttr, SerdeAttribute, SerdeImpl, SerdeMode, StructDef, StructKind, TypeRef,
   },
   converter::GenerationTarget,
 };
@@ -97,22 +97,9 @@ impl SerdeUsage {
     rust_type: &'a RustType,
     declared: &'a BTreeSet<EnumToken>,
   ) -> impl Iterator<Item = EnumToken> + 'a {
-    let refs: Box<dyn Iterator<Item = &'a TypeRef> + 'a> = match rust_type {
-      RustType::Struct(def) => Box::new(def.fields.iter().map(|f| &f.rust_type)),
-      RustType::Enum(def) => Box::new(def.variants.iter().filter_map(|v| v.content.tuple_types()).flatten()),
-      RustType::TypeAlias(def) => Box::new(std::iter::once(&def.target)),
-      RustType::DiscriminatedEnum(def) => Box::new(
-        def
-          .variants
-          .iter()
-          .map(|v| &v.type_name)
-          .chain(def.fallback.as_ref().map(|f| &f.type_name)),
-      ),
-      RustType::ResponseEnum(_) => Box::new(std::iter::empty()),
-      RustType::ResponseUnion(def) => Box::new(def.variants.iter().map(|v| &v.rust_type)),
-    };
-
-    refs.flat_map(move |type_ref| Self::custom_type_names(type_ref, declared))
+    rust_type
+      .held_types()
+      .flat_map(move |type_ref| Self::custom_type_names(type_ref, declared))
   }
 
   pub fn custom_type_names<'a>(
@@ -215,45 +202,28 @@ impl SerdeUsage {
     let key: EnumToken = def.name.as_str().into();
     let should_clear_validation = def.kind == StructKind::Schema && self.get_usage(&key) == TypeUsage::ResponseOnly;
 
-    if should_clear_validation {
-      def.fields.iter_mut().for_each(|f| f.validation_attrs.clear());
+    let default_on_null = self.target == GenerationTarget::Client
+      && def.serde_attrs.contains(&SerdeAttribute::Default)
+      && def.is_deserializable() == SerdeImpl::Derive;
+    for field in &mut def.fields {
+      if should_clear_validation {
+        field.validation_attrs.clear();
+      }
+      if def.kind == StructKind::Schema && field.rust_type.is_set() && field.serde_as_attr.is_none() {
+        field.serde_as_attr = Some(SerdeAsFieldAttr::UniqueItems {
+          optional: field.rust_type.nullable,
+        });
+      }
+      if default_on_null && reads_required_value(field) {
+        field.serde_as_attr = Some(SerdeAsFieldAttr::DefaultOnNull {
+          inner: field.serde_as_attr.take().map(Box::new),
+        });
+      }
     }
-
-    if self.target == GenerationTarget::Client {
-      Self::update_default_on_null(def);
-    }
-    Self::update_skip_serializing_none(def);
-  }
-
-  /// Lets a client struct that fills missing fields from its `Default` also read `null`
-  /// in a required field as that field's default, so a server sending `null` doesn't
-  /// fail deserialization.
-  ///
-  /// Fields with their own `default` keep rejecting `null`: `DefaultOnNull` would
-  /// substitute the type's default instead of theirs.
-  fn update_default_on_null(def: &mut StructDef) {
-    let fills_missing = def.serde_attrs.contains(&SerdeAttribute::Default);
-    if !fills_missing || def.is_deserializable() != SerdeImpl::Derive {
-      return;
-    }
-
-    let mut required = def
-      .fields
-      .iter_mut()
-      .filter(|field| reads_required_value(field))
-      .peekable();
-    if required.peek().is_none() {
-      return;
-    }
-    for field in required {
-      field.serde_as_attr = Some(SerdeAsFieldAttr::DefaultOnNull {
-        inner: field.serde_as_attr.take().map(Box::new),
-      });
-    }
-
-    if !def.outer_attrs.contains(&OuterAttr::SerdeAs) {
+    if def.fields.has_serde_as() && !def.outer_attrs.contains(&OuterAttr::SerdeAs) {
       def.outer_attrs.insert(0, OuterAttr::SerdeAs);
     }
+    Self::update_skip_serializing_none(def);
   }
 
   fn struct_serde_mode(&self, def: &StructDef) -> SerdeMode {

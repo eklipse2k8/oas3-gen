@@ -115,7 +115,7 @@ impl StructConverter {
     }
 
     let result = self.build_struct(
-      StructToken::from_raw(name),
+      StructToken::new(self.context.graph().rust_name(name)),
       merged_schema,
       Some(name),
       StructKind::Schema,
@@ -135,7 +135,7 @@ impl StructConverter {
     schema: &ObjectSchema,
     kind: Option<StructKind>,
   ) -> anyhow::Result<ConversionOutput<RustType>> {
-    let struct_name = Self::struct_name(name, schema);
+    let struct_name = Self::struct_name(self.context.graph().definition_name(name), schema);
 
     let result = self.build_struct(
       struct_name.clone(),
@@ -177,7 +177,7 @@ impl StructConverter {
     let effective_schema = graph.resolved(name).unwrap_or(&merged_info.schema);
 
     let result = self.build_struct(
-      Self::struct_name(name, effective_schema),
+      Self::struct_name(graph.definition_name(name), effective_schema),
       effective_schema,
       Some(name),
       StructKind::Schema,

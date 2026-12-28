@@ -9,8 +9,10 @@ use oas3_gen::{
     ClientModMode, CodegenConfig, GenerationTarget, SchemaScope, ServerModMode, TypesMode,
     ast::OperationKind,
     codegen::{GeneratedFileType, Visibility},
+    metrics::GenerationStats,
     operation_registry::OperationRegistry,
     orchestrator::{GeneratedFinalOutput, Orchestrator},
+    schema_registry::SchemaRegistry,
   },
   utils::spec::SpecFormat,
 };
@@ -216,6 +218,8 @@ fn shuffled(len: usize) -> impl Strategy<Value = Vec<usize>> {
     "pub type Frame = oas3_gen_support::SseFrame<Payload, Option<FrameEvent>>;",
     "pub type JsonFrame = oas3_gen_support::SseFrame<Payload>;",
     "\"json\" => frame.json().map(Self::Json),",
+    "\"partial\" =>",
+    ".or_else(|_| frame.text().map(Self::Part))",
     "::frames(req, Some(\"[STOP]\"))",
     "pub struct JsonOnly {",
     "pub struct Shared {",
@@ -231,6 +235,7 @@ fn shuffled(len: usize) -> impl Strategy<Value = Vec<usize>> {
   &[
     "[HALT]",
     "SseFrame<JsonOnly",
+    "SseFrame<Mapped",
     "FromSseFrame for Nested",
     "pub type NestedA",
     "impl TryFrom<Nested>",
@@ -246,6 +251,12 @@ fn shuffled(len: usize) -> impl Strategy<Value = Vec<usize>> {
   ],
   &[]
 )]
+#[case::path_item_parameters_belong_to_webhook_and_callback_requests(
+  spec!("generator/reachability.json"),
+  defaults(),
+  &["pub x_shared: ByWebhookPathItem,", "pub x_shared: ByCallbackPathItem,"],
+  &["zone"]
+)]
 #[case::unions_route_by_a_tag_only_when_every_branch_requires_a_distinct_const(
   spec!("generator/const_tag_routing.json"),
   defaults(),
@@ -255,6 +266,23 @@ fn shuffled(len: usize) -> impl Strategy<Value = Vec<usize>> {
     "#[serde(untagged)]\npub enum Repeated {",
   ],
   &["#[serde(untagged)]\npub enum Tagged {"]
+)]
+#[case::colliding_component_names_keep_their_tags_and_constructors(
+  spec!("converter/discriminator.json"),
+  defaults(),
+  &["pub fn poodle2(breed: String)", "Some(\"poodle\") =>"],
+  &["Some(\"Poodle2\") =>"]
+)]
+#[case::nested_unions_with_one_name_are_defined_under_the_names_their_fields_use(
+  spec!("generator/nested_union_names.json"),
+  defaults(),
+  &[
+    "pub blocks: Option<Vec<PageObjectKind2>>,",
+    "pub enum PageObjectKind2 {",
+    "pub items: Option<Vec<PageObjectKind>>,",
+    "pub enum PageObjectKind {",
+  ],
+  &[]
 )]
 #[case::bodies_are_labelled_with_concrete_utf8_media_types(
   spec!("generator/media_labels.json"),
@@ -303,6 +331,15 @@ fn generated_code_pins_spec_edge_semantics(
     ("precision", Some("#[validate(custom(function = oas3_gen_support::multiple_of_ratio::<3, 2>))]")),
     ("halves", None),
     ("tiny", None),
+  ]
+)]
+#[case::only_sets_reject_duplicates_after_resolving_named_elements(
+  spec!("postprocess/unique_items.json"),
+  "#[serde_as(",
+  &[
+    ("labels", Some("#[serde_as(as = \"Option<serde_with::SetPreventDuplicates<_>>\")]")),
+    ("measures", None),
+    ("entries", None),
   ]
 )]
 #[case::required_fields_of_defaulted_structs_read_null_as_their_default(
@@ -373,6 +410,86 @@ fn unsupported_security_schemes_warn_once_each() -> anyhow::Result<()> {
       ]
     );
   }
+  Ok(())
+}
+
+#[rstest]
+#[case::client(GenerationTarget::Client)]
+#[case::server(GenerationTarget::Server)]
+fn schema_refs_use_defined_types_and_warn_about_missing_ones(#[case] target: GenerationTarget) -> anyhow::Result<()> {
+  let spec = parse(spec!("generator/schema_refs.json"))?;
+  let output = generate(&spec, CodegenConfig { target, ..defaults() })?;
+
+  let warnings = output
+    .stats
+    .warnings
+    .iter()
+    .filter(|warning| warning.is_always_shown())
+    .map(ToString::to_string)
+    .collect::<Vec<_>>();
+  assert_eq!(
+    warnings,
+    [
+      "/paths/~1echo/post/requestBody/content/application~1json/schema refers to missing schema 'Unknown' and is generated as serde_json::Value",
+      "/paths/~1echo/post/responses/200/content/application~1json/schema refers to missing schema 'Unknown' and is generated as serde_json::Value",
+      "/components/schemas/Holder/properties/attributes refers to missing schema 'Attributes' and is generated as serde_json::Value",
+      "/components/schemas/Holder/properties/history/items refers to missing schema 'Attributes' and is generated as serde_json::Value",
+      "/components/schemas/Choice/oneOf/0 refers to missing schema 'Lost' and is generated as serde_json::Value",
+      "/components/schemas/Choice/discriminator/mapping/lost refers to missing schema 'Lost' and is ignored",
+      "/components/schemas/Choice/discriminator/mapping/gone refers to missing schema 'Gone' and is ignored",
+    ]
+  );
+
+  let code = generated_code(&output, &GeneratedFileType::Types);
+  assert_eq!(struct_fields(&code, "EchoRequest"), ["pub body: serde_json::Value,"]);
+  let operations = match target {
+    GenerationTarget::Client => GeneratedFileType::Client,
+    GenerationTarget::Server => GeneratedFileType::Server,
+  };
+  assert_contains(
+    &generated_code(&output, &operations),
+    "ApiResponse<serde_json::Value>",
+    "echo response",
+  );
+  assert_eq!(
+    struct_fields(&code, "Holder"),
+    [
+      "pub name: Option<String>,",
+      "pub attributes: Option<serde_json::Value>,",
+      "pub history: Option<Vec<serde_json::Value>>,",
+      "pub page: Option<PageItem>,",
+      "pub entry: Option<Entry2>,",
+      "pub choice: Option<Choice>,",
+      "pub pick: Option<Choice>,",
+      "pub joined: Option<ABC>,",
+      "pub split: Option<Abc3>,",
+      "pub numbered: Option<Abc2>,",
+    ]
+  );
+  assert_eq!(struct_fields(&code, "Entry2"), ["pub id: Option<i64>,"]);
+  assert_eq!(struct_fields(&code, "Abc2"), ["pub three: Option<bool>,"]);
+  assert_eq!(struct_fields(&code, "Abc3"), ["pub two: Option<i64>,"]);
+  assert_contains(
+    &code,
+    "pub enum Choice {\n    Entry(Entry),\n    String(String),\n    Variant2(serde_json::Value),\n}",
+    "missing branch behind the defined ones",
+  );
+  Ok(())
+}
+
+#[rstest]
+fn resolving_references_preserves_component_keys_and_is_idempotent() -> anyhow::Result<()> {
+  let spec = parse(spec!("generator/schema_refs.json"))?;
+  let mut stats = GenerationStats::default();
+  let graph = SchemaRegistry::new(&spec, &mut stats);
+  assert!(graph.contains("Entry"));
+  assert!(graph.contains("entry"));
+  assert!(!graph.contains("Entry2"));
+  assert_eq!(graph.type_ref("entry").to_rust_type(), "Entry2");
+  let mut repeated = GenerationStats::default();
+  let again = SchemaRegistry::new(graph.spec(), &mut repeated);
+  assert_eq!(again.spec(), graph.spec());
+  assert_eq!(repeated.warnings, []);
   Ok(())
 }
 

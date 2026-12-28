@@ -34,7 +34,7 @@ pub use type_usage_recorder::SerdeUsageRecorder;
 
 use crate::{
   generator::{
-    ast::{Documentation, EnumToken, RustType, TypeAliasDef, TypeAliasToken, TypeRef},
+    ast::{Documentation, EnumToken, RustPrimitive, RustType, TypeAliasDef, TypeAliasToken, TypeRef},
     converter::{
       cache::SharedSchemaCache,
       discriminator::DiscriminatorConverter,
@@ -45,7 +45,7 @@ use crate::{
     naming::{constants::DISCRIMINATED_BASE_SUFFIX, identifiers::to_rust_type_name},
     schema_registry::SchemaRegistry,
   },
-  utils::{SchemaExt, SchemaSet},
+  utils::{SchemaExt, SchemaInspect, SchemaSet},
 };
 
 /// Policy for handling enum variant name collisions.
@@ -392,7 +392,7 @@ impl SchemaConverter {
 
   /// Returns `true` if the schema registry contains a schema with the given name.
   pub fn contains(&self, name: &str) -> bool {
-    self.context.cache().contains_schema_name(name)
+    self.context.graph().contains(name) || self.context.cache().schema_name(name).is_some()
   }
 
   /// Converts a named OpenAPI schema into one or more Rust type definitions.
@@ -414,7 +414,7 @@ impl SchemaConverter {
 
     if schema.union_variants_with_kind().is_some() {
       if schema.discriminator.is_none() && self.type_resolver.is_wrapper_union(schema)? {
-        return self.convert_nullable_enum(name, schema);
+        return self.convert_wrapper(name, schema);
       }
 
       if let Some(array) = self.type_resolver.nullable_inline_array(schema)? {
@@ -444,22 +444,12 @@ impl SchemaConverter {
     }
 
     if let Some(output) = self.try_array_alias(name, schema)? {
-      let alias = RustType::TypeAlias(TypeAliasDef {
-        name: TypeAliasToken::from_raw(name),
-        docs: Documentation::from_optional(schema.description.as_ref()),
-        target: output.result,
-      });
-      let mut result = vec![alias];
-      result.extend(output.inline_types);
-      return Ok(result);
+      let alias = self.type_alias(name, schema, output.result);
+      return Ok(std::iter::once(alias).chain(output.inline_types).collect());
     }
 
     let type_ref = self.type_resolver.resolve_type(schema)?;
-    Ok(vec![RustType::TypeAlias(TypeAliasDef {
-      name: TypeAliasToken::from_raw(name),
-      docs: Documentation::from_optional(schema.description.as_ref()),
-      target: type_ref,
-    })])
+    Ok(vec![self.type_alias(name, schema, type_ref)])
   }
 
   /// Builds a discriminated union enum for a base schema that defines discriminator mappings.
@@ -504,23 +494,46 @@ impl SchemaConverter {
     )
   }
 
-  /// Converts a nullable enum schema to just the enum type.
+  /// Converts a wrapper schema into the type it names.
   ///
   /// For nullable enums (`anyOf: [{ enum: [...] }, null]`), generates the enum
   /// directly with the schema name. The nullability is handled at the usage site
   /// (struct fields get `Option<EnumType>`).
-  fn convert_nullable_enum(&self, name: &str, schema: &ObjectSchema) -> Result<Vec<RustType>> {
+  ///
+  /// Other wrappers become aliases to the branch type, wrapped in `Option` for nullable unions.
+  fn convert_wrapper(&self, name: &str, schema: &ObjectSchema) -> Result<Vec<RustType>> {
     let spec = self.context.graph().spec();
     let Some(non_null_variant) = schema.find_non_null_variant(spec) else {
       return Ok(vec![]);
     };
 
     let resolved = self.type_resolver.resolve(non_null_variant)?;
-    if resolved.has_enum_values() && resolved.enum_values.len() > 1 {
+    if resolved.has_selectable_values() {
       return Ok(vec![self.enum_converter.convert_value_enum(name, &resolved)]);
     }
 
-    Ok(vec![])
+    if self.type_resolver.is_wrapper_cycle(name) {
+      return Ok(vec![self.type_alias(name, schema, TypeRef::new(RustPrimitive::Value))]);
+    }
+
+    let mut target = if let Some(path) = non_null_variant.ref_path() {
+      self.type_resolver.resolve_ref(path, &resolved)?.result
+    } else {
+      self.type_resolver.resolve_type(&resolved)?
+    };
+    if schema.has_null_variant(spec) {
+      target = target.with_option();
+    }
+    Ok(vec![self.type_alias(name, schema, target)])
+  }
+
+  /// The alias that names `target` after the component schema `name`.
+  fn type_alias(&self, name: &str, schema: &ObjectSchema, target: TypeRef) -> RustType {
+    RustType::TypeAlias(TypeAliasDef {
+      name: TypeAliasToken::from_raw(self.context.graph().definition_name(name)),
+      docs: Documentation::from_optional(schema.description.as_ref()),
+      target,
+    })
   }
 
   /// Attempts to create a `Vec<T>` type reference for an array schema with inline items.
@@ -533,6 +546,7 @@ impl SchemaConverter {
       return Ok(None);
     }
 
+    let name = self.context.graph().definition_name(name);
     if let Some(output) = self.type_resolver.try_inline_array(name, name, schema)? {
       let type_ref = if schema.is_nullable_array() {
         output.result.with_option()
@@ -566,7 +580,7 @@ impl SchemaConverter {
     {
       let mut cache = self.context().cache_mut();
       for (name, schema) in &ordered {
-        let _ = cache.register_top_level_schema(schema, name);
+        let _ = cache.register_top_level_schema(schema, self.context.graph().definition_name(name));
       }
     }
 

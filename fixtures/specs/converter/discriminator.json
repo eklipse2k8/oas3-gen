@@ -4,6 +4,17 @@
   "paths": {},
   "components": {
     "schemas": {
+      "Animal": {
+        "type": "object",
+        "properties": { "kind": { "type": "string" } },
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": { "pet": "AnimalDog", "wild": "Dog", "other": "AnimalAnimal" }
+        }
+      },
+      "AnimalDog": { "allOf": [{ "$ref": "#/components/schemas/Animal" }] },
+      "Dog": { "allOf": [{ "$ref": "#/components/schemas/Animal" }] },
+      "AnimalAnimal": { "allOf": [{ "$ref": "#/components/schemas/Animal" }] },
       "Park": {
         "type": "object",
         "additionalProperties": false,
@@ -50,6 +61,103 @@
           "propertyName": "type",
           "mapping": { "pembroke": "#/components/schemas/Pembroke", "cardigan": "#/components/schemas/Cardigan" }
         }
+      },
+      "Husky": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string" }, "sled": { "type": "string" } }
+      },
+      "Beagle": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string", "enum": ["beagle"] }, "scent": { "type": "string" } }
+      },
+      "Poodle": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string" }, "haircut": { "type": "string" } }
+      },
+      "Kennel": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/Husky" },
+          { "$ref": "#/components/schemas/Beagle" },
+          {
+            "type": "object",
+            "required": ["breed"],
+            "properties": { "breed": { "type": "string", "const": "mutt" }, "nickname": { "type": "string" } }
+          },
+          { "$ref": "#/components/schemas/Poodle" },
+          { "$ref": "#/components/schemas/poodle" },
+          { "type": "string" }
+        ],
+        "discriminator": { "propertyName": "breed", "mapping": { "husky": "Husky" } }
+      },
+      "poodle": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string" }, "color": { "type": "string" } }
+      },
+      "Pack": {
+        "type": "object",
+        "required": ["rank"],
+        "properties": { "rank": { "type": "string" }, "den": { "type": "string" } },
+        "discriminator": {
+          "propertyName": "rank",
+          "mapping": { "pack": "#/components/schemas/Pack", "wolf": "#/components/schemas/Wolf" }
+        }
+      },
+      "Wolf": { "allOf": [{ "$ref": "#/components/schemas/Pack" }] },
+      "Collar": { "$ref": "#/components/schemas/Husky" },
+      "Show": {
+        "oneOf": [{ "$ref": "#/components/schemas/Husky" }, { "$ref": "#/components/schemas/poodle" }],
+        "discriminator": { "propertyName": "breed", "mapping": { "sled": "Collar", "toy": "poodle" } }
+      },
+      "Shelter": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/Husky" },
+          { "$ref": "#/components/schemas/Hound" },
+          { "$ref": "#/components/schemas/Terrier" },
+          { "$ref": "#/components/schemas/Rescue" },
+          { "$ref": "#/components/schemas/Stray" },
+          { "const": "empty" }
+        ],
+        "discriminator": { "propertyName": "breed", "mapping": { "husky": "#/components/schemas/Collar" } }
+      },
+      "Hound": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string", "enum": ["basset", "mixed"] }, "nose": { "type": "string" } }
+      },
+      "Terrier": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Husky" },
+          { "properties": { "breed": { "type": "string", "enum": ["jack", "mixed"] } } }
+        ]
+      },
+      "Rescue": {
+        "type": "object",
+        "required": ["breed"],
+        "properties": { "breed": { "type": "string" }, "intake": { "type": "string" } },
+        "discriminator": { "propertyName": "breed", "mapping": { "senior": "#/components/schemas/Senior" } }
+      },
+      "Senior": { "allOf": [{ "$ref": "#/components/schemas/Rescue" }] },
+      "Stray": { "type": "object", "properties": { "found": { "type": "string" } } },
+      "Den": {
+        "oneOf": [{ "$ref": "#/components/schemas/Burrow" }, { "$ref": "#/components/schemas/Hollow" }],
+        "discriminator": { "propertyName": "shape" }
+      },
+      "Burrow": {
+        "type": "object",
+        "required": ["shape", "inner"],
+        "properties": {
+          "shape": { "type": "string", "const": "burrow" },
+          "inner": { "$ref": "#/components/schemas/Den" }
+        }
+      },
+      "Hollow": {
+        "type": "object",
+        "required": ["shape"],
+        "properties": { "shape": { "type": "string", "const": "hollow" } }
       }
     }
   }

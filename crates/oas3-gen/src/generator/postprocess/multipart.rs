@@ -174,7 +174,7 @@ impl<'a> MultipartProcessor<'a> {
       RustPrimitive::Custom(name) => match self.lookup(name) {
         Some(RustType::Struct(_) | RustType::DiscriminatedEnum(_)) => PartValue::Json,
         Some(RustType::Enum(def)) if def.generate_display && def.scalar_repr.is_some() => PartValue::Scalar,
-        Some(RustType::Enum(def)) if def.generate_display => PartValue::StringEnum,
+        Some(RustType::Enum(def)) if def.is_text_form() => PartValue::StringEnum,
         Some(RustType::TypeAlias(alias)) if !alias.target.is_array => self.part_value(&alias.target),
         _ => PartValue::Dynamic,
       },

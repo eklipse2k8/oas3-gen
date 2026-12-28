@@ -197,10 +197,15 @@ filtering.
 ### Schema Dependency Resolution
 
 Operation filtering trims unused types along with unused methods. `oas3-gen` gathers
-the schemas referenced by your selected operations' parameters, request bodies, and
-responses, then walks their references transitively. Selecting only `list_pets` pulls
-in `Pets` and `Pet`, plus `Species`, `PetStatus`, and every other schema `Pet` depends
-on, while leaving unrelated schemas out.
+the schemas referenced by your selected operations' parameters, request bodies,
+response bodies, and response headers, then walks their references transitively. An
+operation's parameters include the ones its path item declares for every operation on
+that path. Selecting only `list_pets` pulls in `Pets` and `Pet`, plus `Species`,
+`PetStatus`, and every other schema `Pet` depends on, while leaving unrelated schemas
+out.
+
+Using a base schema as a type includes every subtype its discriminator maps to.
+Inheriting from that base with `allOf` alone leaves sibling types out.
 
 ## Schema Filtering
 

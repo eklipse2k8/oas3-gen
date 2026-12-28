@@ -1,7 +1,7 @@
 use std::{
   cell::RefCell,
   collections::{BTreeSet, HashMap},
-  sync::LazyLock,
+  sync::{Arc, LazyLock, OnceLock},
 };
 
 use num_format::{CustomFormat, Grouping, ToFormattedString};
@@ -36,37 +36,91 @@ pub struct TypesRootNode {
   pub uses: BTreeSet<String>,
 }
 
+/// A named element shares one decision across the field, its helpers and operation signatures.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UniqueItems {
+  #[default]
+  Ignore,
+  Enforce,
+  IfHashable(Arc<OnceLock<bool>>),
+}
+
 /// Type reference with wrapper support (Box, Option, Vec)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, bon::Builder)]
-#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
 pub struct TypeRef {
   pub base_type: RustPrimitive,
   pub boxed: bool,
   pub nullable: bool,
   pub is_array: bool,
-  pub unique_items: bool,
+  pub unique_items: UniqueItems,
   /// Value type when `base_type` is a `String`-keyed map built by [`TypeRef::map`]
   pub map_value: Option<Box<TypeRef>>,
+  /// Map type path, such as `indexmap::IndexMap`, when `map_value` is set
+  pub map_path: Option<&'static str>,
+  /// The type that `base_type` renders when it wraps another, built by [`TypeRef::named`]
+  pub item: Option<Box<TypeRef>>,
 }
 
 impl TypeRef {
   pub fn new(base_type: impl Into<RustPrimitive>) -> Self {
     Self {
       base_type: base_type.into(),
-      boxed: false,
-      nullable: false,
-      is_array: false,
-      unique_items: false,
-      map_value: None,
+      ..Self::default()
     }
   }
 
   /// A `String`-keyed map of `map_type_path`, such as `indexmap::IndexMap`, holding `value`.
   #[must_use]
-  pub fn map(map_type_path: &str, value: &TypeRef) -> Self {
+  pub fn map(map_type_path: &'static str, value: &TypeRef) -> Self {
     Self {
       map_value: Some(Box::new(value.clone())),
-      ..Self::new(format!("{map_type_path}<String, {}>", value.to_rust_type()))
+      map_path: Some(map_type_path),
+      ..Self::new(Self::map_name(map_type_path, value))
+    }
+  }
+
+  fn map_name(path: &str, value: &Self) -> String {
+    format!("{path}<String, {}>", value.to_rust_type())
+  }
+
+  /// Arrays supply their own indirection, even for recursive items.
+  #[must_use]
+  pub fn array(mut item: Self, unique_items: UniqueItems) -> Self {
+    item.boxed = false;
+    Self {
+      is_array: true,
+      unique_items,
+      ..Self::named(item)
+    }
+  }
+
+  /// Preserve wrappers when an item or response body is used as one type.
+  #[must_use]
+  pub fn named(inner: TypeRef) -> Self {
+    if !inner.nullable && !inner.is_array && inner.map_value.is_none() && !inner.boxed {
+      return inner;
+    }
+    let named = Self::new(inner.to_rust_type());
+    Self {
+      item: Some(Box::new(inner)),
+      ..named
+    }
+  }
+
+  /// The scalar a vector or nullable value needs to hash. Maps, sets and floats cannot be hashed.
+  pub fn hashable_leaf(&self) -> Option<&RustPrimitive> {
+    if self.unique_items != UniqueItems::Ignore || self.map_value.is_some() || self.base_type.is_float() {
+      return None;
+    }
+    self.item.as_deref().map_or(Some(&self.base_type), Self::hashable_leaf)
+  }
+
+  /// Whether this array uses an ordered set after resolving its named element.
+  pub fn is_set(&self) -> bool {
+    match &self.unique_items {
+      UniqueItems::Ignore => false,
+      UniqueItems::Enforce => true,
+      UniqueItems::IfHashable(decision) => decision.get().copied().unwrap_or(false),
     }
   }
 
@@ -76,7 +130,7 @@ impl TypeRef {
     Self {
       nullable: false,
       is_array: false,
-      unique_items: false,
+      unique_items: UniqueItems::Ignore,
       ..self.clone()
     }
   }
@@ -96,34 +150,63 @@ impl TypeRef {
     self
   }
 
-  pub fn with_unique_items(mut self, unique: bool) -> Self {
-    self.unique_items = unique;
-    self
-  }
-
   pub fn with_boxed(mut self) -> Self {
     self.boxed = true;
     self
+  }
+
+  /// The name of the type that this refers to, when it isn't a primitive.
+  #[must_use]
+  pub fn custom_name(&self) -> Option<&DefaultAtom> {
+    match &self.base_type {
+      RustPrimitive::Custom(name) => Some(name),
+      _ => None,
+    }
   }
 
   pub fn is_string_like(&self) -> bool {
     matches!(self.base_type, RustPrimitive::String | RustPrimitive::StaticStr) && !self.is_array
   }
 
+  /// Whether one value of this type implements `Display`: a single scalar primitive, or a
+  /// type named in `text_types`
+  #[must_use]
+  pub fn is_display_scalar(&self, text_types: &BTreeSet<DefaultAtom>) -> bool {
+    if self.is_array || self.nullable || self.boxed {
+      return false;
+    }
+    match &self.base_type {
+      RustPrimitive::Custom(name) => text_types.contains(name),
+      RustPrimitive::String
+      | RustPrimitive::StaticStr
+      | RustPrimitive::Bool
+      | RustPrimitive::Date
+      | RustPrimitive::DateTime
+      | RustPrimitive::Time
+      | RustPrimitive::Uuid => true,
+      primitive => primitive.is_number(),
+    }
+  }
+
   pub fn unboxed_base_type_name(&self) -> String {
-    self.base_type.to_string()
+    if let Some(inner) = &self.item {
+      inner.to_rust_type()
+    } else if let (Some(path), Some(value)) = (self.map_path, &self.map_value) {
+      Self::map_name(path, value)
+    } else {
+      self.base_type.to_string()
+    }
   }
 
   /// Get the full Rust type string
   pub fn to_rust_type(&self) -> String {
-    let mut result = self.base_type.to_string();
-
+    let mut result = self.unboxed_base_type_name();
     if self.boxed {
       result = format!("Box<{result}>");
     }
 
     if self.is_array {
-      result = if self.unique_items {
+      result = if self.is_set() {
         format!("indexmap::IndexSet<{result}>")
       } else {
         format!("Vec<{result}>")
@@ -161,7 +244,7 @@ impl TypeRef {
 
   fn format_array_example(&self, example: &serde_json::Value) -> String {
     let serde_json::Value::Array(items) = example else {
-      return if self.unique_items {
+      return if self.is_set() {
         "indexmap::IndexSet::new()".to_string()
       } else {
         "vec![]".to_string()
@@ -169,7 +252,7 @@ impl TypeRef {
     };
 
     if items.is_empty() {
-      return if self.unique_items {
+      return if self.is_set() {
         "indexmap::IndexSet::new()".to_string()
       } else {
         "vec![]".to_string()
@@ -183,7 +266,7 @@ impl TypeRef {
       .map(|item| element_type.format_example(item))
       .collect::<Vec<String>>();
 
-    if self.unique_items {
+    if self.is_set() {
       format!("indexmap::IndexSet::from([{}])", formatted_items.join(", "))
     } else {
       format!("vec![{}]", formatted_items.join(", "))
@@ -288,6 +371,10 @@ pub enum RustPrimitive {
 impl RustPrimitive {
   pub fn is_float(&self) -> bool {
     matches!(self, RustPrimitive::F32 | RustPrimitive::F64)
+  }
+
+  pub fn is_number(&self) -> bool {
+    self.is_integer() || self.is_float()
   }
 
   pub fn is_integer(&self) -> bool {
@@ -485,15 +572,20 @@ impl ToTokens for RustPrimitive {
 
 impl ToTokens for TypeRef {
   fn to_tokens(&self, tokens: &mut TokenStream) {
-    let inner = &self.base_type;
-    let mut type_tokens = quote! { #inner };
+    let mut type_tokens = if let Some(item) = &self.item {
+      item.to_token_stream()
+    } else if self.map_value.is_some() {
+      custom_type_tokens(&self.unboxed_base_type_name().into())
+    } else {
+      self.base_type.to_token_stream()
+    };
 
     if self.boxed {
       type_tokens = quote! { Box<#type_tokens> };
     }
 
     if self.is_array {
-      type_tokens = if self.unique_items {
+      type_tokens = if self.is_set() {
         quote! { indexmap::IndexSet<#type_tokens> }
       } else {
         quote! { Vec<#type_tokens> }

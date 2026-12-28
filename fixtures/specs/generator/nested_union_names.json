@@ -1,0 +1,58 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Nested union names", "version": "1.0.0" },
+  "paths": {
+    "/pages": {
+      "get": {
+        "operationId": "getPage",
+        "responses": {
+          "200": {
+            "description": "A page",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Page" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Page": {
+        "type": "object",
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/PageGroupObject" },
+                { "$ref": "#/components/schemas/PageBreakObject" }
+              ]
+            }
+          }
+        }
+      },
+      "PageGroupObject": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "const": "group" },
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/PageTextObject" },
+                { "$ref": "#/components/schemas/PageImageObject" }
+              ]
+            }
+          }
+        }
+      },
+      "PageBreakObject": {
+        "type": "object",
+        "required": ["type"],
+        "properties": { "type": { "const": "break" } }
+      },
+      "PageTextObject": { "type": "object", "properties": { "text": { "type": "string" } } },
+      "PageImageObject": { "type": "object", "properties": { "url": { "type": "string" } } }
+    }
+  }
+}

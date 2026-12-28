@@ -782,7 +782,7 @@ fn server_assignment(field: &MultipartFieldInfo) -> Option<TokenStream> {
   let ident = &field.name;
   let local = local_name(field);
   let name = field.part_name.as_str();
-  let unique_items = field.rust_type.unique_items;
+  let unique_items = field.rust_type.is_set();
   let value = match (field.rust_type.nullable, field.rust_type.is_array) {
     (false, false) => quote! { #local.ok_or_else(|| anyhow::anyhow!("missing multipart part `{}`", #name))? },
     (false, true) if unique_items => quote! { #local.into_iter().collect() },

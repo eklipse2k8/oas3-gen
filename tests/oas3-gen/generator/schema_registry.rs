@@ -70,7 +70,7 @@ fn referenced_only_scope_generates_every_schema_an_operation_reaches() {
     .filter(|name| !name.starts_with("Orphan"))
     .collect::<BTreeSet<_>>();
   assert_eq!(generated, expected);
-  assert_eq!(output.orphaned_schemas_count, 2);
+  assert_eq!(output.orphaned_schemas_count, 6);
 }
 
 #[rstest]
