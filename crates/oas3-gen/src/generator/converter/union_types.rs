@@ -116,6 +116,7 @@ impl RustType {
     docs: Option<Documentation>,
     schema: Option<&ObjectSchema>,
     discriminator_field: String,
+    #[builder(default)] scalar_tags: bool,
     variants: Vec<DiscriminatedVariant>,
     methods: Option<Vec<EnumMethod>>,
     fallback: Option<DiscriminatedVariant>,
@@ -125,6 +126,7 @@ impl RustType {
         .name(name.clone())
         .maybe_docs(docs.or_else(|| schema.map(|s| Documentation::from_optional(s.description.as_ref()))))
         .discriminator_field(discriminator_field)
+        .scalar_tags(scalar_tags)
         .variants(variants)
         .maybe_methods(methods)
         .maybe_fallback(fallback)

@@ -1,0 +1,56 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Validation rules", "version": "1.0.0" },
+  "paths": {
+    "/palette": {
+      "post": {
+        "operationId": "postPalette",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PaletteHolder" } } }
+        },
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/errors": {
+      "post": {
+        "operationId": "postErrors",
+        "parameters": [{ "name": "errors", "in": "query", "schema": { "type": "string", "minLength": 1 } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorsHolder" } } }
+        },
+        "responses": { "200": { "description": "ok" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Palette": {
+        "type": "string",
+        "oneOf": [{ "const": "crimson", "title": "CRIMSON" }, { "const": "sky", "title": "SKY" }]
+      },
+      "PaletteHolder": {
+        "type": "object",
+        "required": ["palette", "depth", "mixed_at", "date_min"],
+        "properties": {
+          "palette": { "$ref": "#/components/schemas/Palette" },
+          "depth": { "type": "integer", "enum": [8, 16], "minimum": 8 },
+          "mixed_at": { "type": "integer", "format": "date-time", "minimum": 0 },
+          "date_min": { "type": "string", "format": "date", "minLength": 1 },
+          "datetime_regex": { "type": "string", "format": "date-time", "pattern": "^[0-9]+$" },
+          "uuid_regex": { "type": "string", "format": "uuid", "pattern": "^[0-9]+$" }
+        }
+      },
+      "ErrorsHolder": {
+        "type": "object",
+        "properties": {
+          "errors": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 },
+          "entry": { "$ref": "#/components/schemas/Entry" }
+        }
+      },
+      "Entry": { "type": "object", "properties": { "name": { "type": "string", "minLength": 1 } } }
+    }
+  }
+}

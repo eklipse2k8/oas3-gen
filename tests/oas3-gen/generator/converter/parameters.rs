@@ -1,3 +1,4 @@
+use oas3_gen::generator::ast::{SerdeAsFieldAttr, SerdeAsSeparator, TypeRef};
 use rstest::rstest;
 
 use super::convert;
@@ -85,5 +86,56 @@ fn overridden_parameters_keep_the_route_and_replace_headers_in_any_case() {
   assert_eq!(
     converted.fields("ReplaceRequestHeader"),
     ["x_trace: Option<String>", "x_twin_id: Option<String>"]
+  );
+}
+
+#[rstest]
+fn parameters_name_only_the_value_enums_they_reference() {
+  let converted = convert(spec!("converter/parameter_refs.json"), config!());
+
+  assert_eq!(
+    converted.fields("ListThingsRequestQuery"),
+    [
+      "filter: Option<serde_json::Value>",
+      "filter_2: Option<String>",
+      "order: Option<SortOrder>",
+    ]
+  );
+  assert_eq!(
+    converted.fields("ListThingsRequestHeader"),
+    [
+      "x_filter: Option<serde_json::Value>",
+      "x_mode: Option<String>",
+      "x_other: Option<String>",
+      "x_order: Option<SortOrder>"
+    ]
+  );
+}
+
+#[rstest]
+fn delimited_array_parameters_adapt_each_item_type() {
+  let converted = convert(spec!("converter/delimited_parameters.json"), config!());
+
+  let separated = |separator, item: &str, optional| {
+    Some(SerdeAsFieldAttr::SeparatedList {
+      separator,
+      item: TypeRef::new(item),
+      optional,
+    })
+  };
+  let attrs = converted
+    .struct_def("ListItemsRequestQuery")
+    .fields
+    .iter()
+    .map(|field| field.serde_as_attr.clone())
+    .collect::<Vec<_>>();
+  assert_eq!(
+    attrs,
+    [
+      separated(SerdeAsSeparator::Comma, "Status", false),
+      separated(SerdeAsSeparator::Comma, "i64", true),
+      separated(SerdeAsSeparator::Space, "String", true),
+      separated(SerdeAsSeparator::Pipe, "Status", true),
+    ]
   );
 }

@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 
 use crate::generator::{
-  ast::{DerivesProvider as _, DiscriminatedEnumDef, FieldDef, FrameData, RustType, StructDef},
+  ast::{DerivesProvider as _, DiscriminatedEnumDef, DiscriminatedVariant, FieldDef, FrameData, RustType, StructDef},
   codegen::{
     Visibility,
     attributes::DeriveAttribute,
@@ -38,22 +38,16 @@ impl ToTokens for FrameUnionFragment<'_> {
         .map(DiscriminatedVariantFragment::new)
         .collect::<Vec<_>>(),
     );
-    let arms = self.def.variants.iter().map(|variant| {
-      let events = &variant.discriminator_values;
-      let variant_name = &variant.variant_name;
-      let decode = if variant.frame.is_some_and(|member| member.data == FrameData::Text) {
-        quote! { text }
-      } else {
-        quote! { json }
-      };
-      let boxed = variant.type_name.boxed.then(|| quote! { .map(Box::new) });
-      quote! { #(#events)|* => frame.#decode() #boxed .map(Self::#variant_name), }
+    let events = self.def.variants_by_tag();
+    let arms = events.iter().map(|(event, variants)| {
+      let attempts = variants
+        .iter()
+        .copied()
+        .map(decode_frame)
+        .reduce(|earlier, attempt| quote! { #earlier.or_else(|_| #attempt) });
+      quote! { #event => #attempts, }
     });
-    let expected = self
-      .def
-      .variants
-      .iter()
-      .flat_map(|variant| &variant.discriminator_values);
+    let expected = events.keys();
 
     tokens.extend(quote! {
       #docs
@@ -74,6 +68,17 @@ impl ToTokens for FrameUnionFragment<'_> {
       }
     });
   }
+}
+
+fn decode_frame(variant: &DiscriminatedVariant) -> TokenStream {
+  let variant_name = &variant.variant_name;
+  let decode = if variant.frame.is_some_and(|member| member.data == FrameData::Text) {
+    quote! { text }
+  } else {
+    quote! { json }
+  };
+  let boxed = variant.type_name.boxed.then(|| quote! { .map(Box::new) });
+  quote! { frame.#decode() #boxed .map(Self::#variant_name) }
 }
 
 /// The axum event a server sends for each item of a `text/event-stream` frame type: a

@@ -302,7 +302,7 @@ impl InlineTypeResolver {
       .context
       .cache()
       .prepare_registration(schema, &name, enum_cache_key)?;
-    let named_type = SharedSchemaCache::apply_name_to_type(result.result.clone(), &registration.assigned_name);
+    let named_type = SharedSchemaCache::apply_name_to_type(result.result, &registration.assigned_name);
     let type_name = registration.assigned_name.clone();
     self
       .context

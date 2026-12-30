@@ -1816,6 +1816,61 @@
         ],
         "discriminator": { "propertyName": "type" }
       },
+      "Walk": {
+        "type": "object",
+        "required": ["kind", "distance"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["walk", "play"] },
+          "distance": { "type": "integer" }
+        }
+      },
+      "Fetch": {
+        "type": "object",
+        "required": ["kind", "toy"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["fetch", "play"] },
+          "toy": { "type": "string" }
+        }
+      },
+      "Activity": {
+        "description": "Either of two objects that share the kind `play`, or a scalar constant.",
+        "oneOf": [
+          { "$ref": "#/components/schemas/Walk" },
+          { "$ref": "#/components/schemas/Fetch" },
+          { "type": "string", "const": "nap" },
+          { "const": 0 },
+          { "const": true }
+        ],
+        "discriminator": { "propertyName": "kind" }
+      },
+      "Playmate": {
+        "type": "object",
+        "required": ["kind", "name"],
+        "properties": { "kind": { "type": "string" }, "name": { "type": "string" } }
+      },
+      "Visit": {
+        "oneOf": [{ "$ref": "#/components/schemas/Playmate" }, { "$ref": "#/components/schemas/Walk" }],
+        "discriminator": { "propertyName": "kind", "mapping": { "guest": "Playmate", "walk": "Walk" } }
+      },
+      "Outing": {
+        "oneOf": [{ "$ref": "#/components/schemas/Playmate" }, { "$ref": "#/components/schemas/Fetch" }],
+        "discriminator": { "propertyName": "kind", "mapping": { "friend": "Playmate", "fetch": "Fetch" } }
+      },
+      "Bite": {
+        "type": "object",
+        "required": ["code"],
+        "properties": { "code": { "type": "integer", "const": 100 }, "severity": { "type": "string" } }
+      },
+      "Escape": {
+        "type": "object",
+        "required": ["code"],
+        "properties": { "code": { "type": "integer", "const": 200 }, "route": { "type": "string" } }
+      },
+      "Incident": {
+        "description": "Tagged by an integer, whose text the mapping lists for one branch.",
+        "oneOf": [{ "$ref": "#/components/schemas/Bite" }, { "$ref": "#/components/schemas/Escape" }],
+        "discriminator": { "propertyName": "code", "mapping": { "100": "#/components/schemas/Bite" } }
+      },
       "VaccineRecord": {
         "type": "object",
         "required": ["vaccine", "date_administered"],
@@ -2613,6 +2668,11 @@
           "api_error",
           "overloaded_error"
         ]
+      },
+      "TagNumber": { "type": "integer" },
+      "TagText": { "type": "string" },
+      "PetTag": {
+        "oneOf": [{ "$ref": "#/components/schemas/TagNumber" }, { "$ref": "#/components/schemas/TagText" }]
       },
       "NullableStringOrNumber": {
         "description": "Nullable union of primitives",

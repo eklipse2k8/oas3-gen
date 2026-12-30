@@ -336,7 +336,7 @@ impl ToTokens for DisplayImplArmFragment<'_> {
 
     let ts = match self.content {
       VariantContent::Unit => {
-        let serde_name = self.serde_name;
+        let serde_name = self.serde_name.replace('{', "{{").replace('}', "}}");
         quote! { Self::#variant_name => write!(f, #serde_name), }
       }
       VariantContent::Tuple(_) => {
@@ -484,6 +484,28 @@ impl<'a> FromStrImplFragment<'a> {
   pub fn new(def: &'a EnumDef) -> Self {
     Self(def)
   }
+
+  /// Tries each variant of a scalar union in declaration order.
+  ///
+  /// When a string variant accepts any text, a number counts only if it writes back as the text
+  /// it was read from.
+  fn first_parsed_variant(self) -> TokenStream {
+    let attempts = self
+      .0
+      .variants
+      .iter()
+      .filter_map(|variant| {
+        let name = &variant.name;
+        let item = variant.single_wrapped_type()?;
+        let same_text = variant
+          .preserve_text
+          .then(|| quote! { .filter(|value| value.to_string() == s) });
+        Some(quote! { s.parse::<#item>().ok() #same_text .map(Self::#name) })
+      })
+      .reduce(|earlier, attempt| quote! { #earlier .or_else(|| #attempt) });
+
+    quote! { #attempts .ok_or_else(|| format!("unknown variant '{}'", s)) }
+  }
 }
 
 impl ToTokens for FromStrImplFragment<'_> {
@@ -492,6 +514,8 @@ impl ToTokens for FromStrImplFragment<'_> {
 
     let body = if self.0.non_exhaustive {
       quote! { Ok(Self::from(s.to_string())) }
+    } else if !self.0.is_simple() {
+      self.first_parsed_variant()
     } else {
       let arms = WireValueArmFragment::for_enum(self.0);
       let subject = if self.0.case_insensitive {
@@ -975,17 +999,11 @@ impl ToTokens for EnumFragment<'_> {
       #methods
     };
 
-    let display_impl = if self.def.generate_display {
-      DisplayImplFragment::new(name, &self.def.variants).to_token_stream()
-    } else {
-      quote! {}
-    };
-
-    let from_str_impl = if self.def.is_text_form() {
-      FromStrImplFragment::new(self.def).to_token_stream()
-    } else {
-      quote! {}
-    };
+    let text_impls = self.def.generate_display.then(|| {
+      let display = DisplayImplFragment::new(name, &self.def.variants);
+      let from_str = FromStrImplFragment::new(self.def);
+      quote! { #display #from_str }
+    });
 
     let from_string_impl = FromStringImplFragment::new(self.def);
 
@@ -998,8 +1016,7 @@ impl ToTokens for EnumFragment<'_> {
 
     tokens.extend(quote! {
       #enum_def
-      #display_impl
-      #from_str_impl
+      #text_impls
       #from_string_impl
       #serde_impl
     });
@@ -1008,42 +1025,36 @@ impl ToTokens for EnumFragment<'_> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DiscriminatedVariantFragment<'a> {
-  variant_name: &'a EnumVariantToken,
-  type_name: &'a TypeRef,
+  variant: &'a DiscriminatedVariant,
 }
 
 impl<'a> DiscriminatedVariantFragment<'a> {
   pub fn new(variant: &'a DiscriminatedVariant) -> Self {
-    Self {
-      variant_name: &variant.variant_name,
-      type_name: &variant.type_name,
-    }
+    Self { variant }
   }
 }
 
 impl ToTokens for DiscriminatedVariantFragment<'_> {
   fn to_tokens(&self, tokens: &mut TokenStream) {
-    let variant_name = self.variant_name;
-    let type_name = self.type_name;
+    let variant_name = &self.variant.variant_name;
+    let type_name = &self.variant.type_name;
+    let payload = self.variant.constant.is_none().then(|| quote! { (#type_name) });
 
-    let ts = quote! { #variant_name(#type_name) };
-    tokens.extend(ts);
+    tokens.extend(quote! { #variant_name #payload });
   }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct DiscriminatedDefaultImplFragment<'a> {
   name: &'a EnumToken,
-  variant_ident: &'a EnumVariantToken,
-  type_tokens: &'a TypeRef,
+  variant: &'a DiscriminatedVariant,
 }
 
 impl<'a> DiscriminatedDefaultImplFragment<'a> {
   pub fn new(name: &'a EnumToken, default_variant: &'a DiscriminatedVariant) -> Self {
     Self {
       name,
-      variant_ident: &default_variant.variant_name,
-      type_tokens: &default_variant.type_name,
+      variant: default_variant,
     }
   }
 }
@@ -1051,13 +1062,18 @@ impl<'a> DiscriminatedDefaultImplFragment<'a> {
 impl ToTokens for DiscriminatedDefaultImplFragment<'_> {
   fn to_tokens(&self, tokens: &mut TokenStream) {
     let name = self.name;
-    let variant_ident = self.variant_ident;
-    let type_tokens = self.type_tokens;
+    let variant_name = &self.variant.variant_name;
+    let type_name = &self.variant.type_name;
+    let payload = self
+      .variant
+      .constant
+      .is_none()
+      .then(|| quote! { (<#type_name>::default()) });
 
     let ts = quote! {
       impl Default for #name {
         fn default() -> Self {
-          Self::#variant_ident(<#type_tokens>::default())
+          Self::#variant_name #payload
         }
       }
     };
@@ -1066,28 +1082,42 @@ impl ToTokens for DiscriminatedDefaultImplFragment<'_> {
   }
 }
 
-#[derive(Clone, Debug)]
-pub struct DiscriminatedSerializeImplFragment<'a> {
-  name: &'a EnumToken,
-  variant_names: Vec<&'a EnumVariantToken>,
-}
+#[derive(Clone, Copy, Debug)]
+pub struct DiscriminatedSerializeImplFragment<'a>(&'a DiscriminatedEnumDef);
 
-impl<'a> DiscriminatedSerializeImplFragment<'a> {
-  pub fn new(name: &'a EnumToken, variants: impl Iterator<Item = &'a DiscriminatedVariant>) -> Self {
-    let variant_names = variants.map(|v| &v.variant_name).collect::<Vec<_>>();
-    Self { name, variant_names }
+/// Emits a tagged union's constant branch with its JSON scalar type.
+fn scalar_literal(value: &serde_json::Value) -> TokenStream {
+  match value {
+    serde_json::Value::String(text) => quote! { #text },
+    serde_json::Value::Bool(boolean) => quote! { #boolean },
+    serde_json::Value::Number(number) => {
+      if let Some(integer) = number.as_i64() {
+        quote! { #integer }
+      } else if let Some(unsigned) = number.as_u64() {
+        quote! { #unsigned }
+      } else {
+        let float = float_literal(number.as_f64().expect("a JSON number fits in i64, u64, or f64"));
+        quote! { #float }
+      }
+    }
+    _ => unreachable!("a constant variant represents a string, number, or boolean"),
   }
 }
 
 impl ToTokens for DiscriminatedSerializeImplFragment<'_> {
   fn to_tokens(&self, tokens: &mut TokenStream) {
-    let name = self.name;
-
+    let name = &self.0.name;
     let arms = self
-      .variant_names
-      .iter()
-      .map(|variant_name| {
-        quote! { Self::#variant_name(v) => v.serialize(serializer) }
+      .0
+      .all_variants()
+      .map(|variant| {
+        let variant_name = &variant.variant_name;
+        if let Some(constant) = &variant.constant {
+          let literal = scalar_literal(constant);
+          quote! { Self::#variant_name => serde::Serialize::serialize(&(#literal), serializer) }
+        } else {
+          quote! { Self::#variant_name(v) => v.serialize(serializer) }
+        }
       })
       .collect::<Vec<TokenStream>>();
 
@@ -1109,75 +1139,94 @@ impl ToTokens for DiscriminatedSerializeImplFragment<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct DiscriminatedDeserializeArmFragment<'a> {
-  variant_name: &'a EnumVariantToken,
-  discriminator_values: &'a [String],
-}
+pub struct DiscriminatedDeserializeImplFragment<'a>(&'a DiscriminatedEnumDef);
 
-impl<'a> DiscriminatedDeserializeArmFragment<'a> {
-  pub fn new(variant: &'a DiscriminatedVariant) -> Self {
-    Self {
-      variant_name: &variant.variant_name,
-      discriminator_values: &variant.discriminator_values,
+impl DiscriminatedDeserializeImplFragment<'_> {
+  /// A shared tag tries each payload in order. The final decoder reports the error.
+  fn decode(variants: &[&DiscriminatedVariant]) -> TokenStream {
+    let (last, tried) = variants.split_last().expect("each tag selects at least one branch");
+    let last = &last.variant_name;
+    let decode = quote! {
+      serde_json::from_value(value)
+        .map(Self::#last)
+        .map_err(serde::de::Error::custom)
+    };
+    if tried.is_empty() {
+      return decode;
     }
+    let attempts = tried.iter().copied().map(Self::attempt);
+    quote! { { #(#attempts)* #decode } }
   }
-}
 
-#[derive(Clone, Debug)]
-pub struct DiscriminatedDeserializeImplFragment<'a> {
-  name: &'a EnumToken,
-  discriminator_field: &'a str,
-  arms: Vec<DiscriminatedDeserializeArmFragment<'a>>,
-  fallback_variant: Option<&'a EnumVariantToken>,
-}
-
-impl<'a> DiscriminatedDeserializeImplFragment<'a> {
-  pub fn new(
-    name: &'a EnumToken,
-    discriminator_field: &'a str,
-    variants: &'a [DiscriminatedVariant],
-    fallback: Option<&'a DiscriminatedVariant>,
-  ) -> Self {
-    let arms = variants.iter().map(DiscriminatedDeserializeArmFragment::new).collect();
-    Self {
-      name,
-      discriminator_field,
-      arms,
-      fallback_variant: fallback.map(|f| &f.variant_name),
+  fn attempt(variant: &DiscriminatedVariant) -> TokenStream {
+    let name = &variant.variant_name;
+    if let Some(constant) = &variant.constant {
+      let literal = scalar_literal(constant);
+      quote! {
+        if value == #literal {
+          return Ok(Self::#name);
+        }
+      }
+    } else {
+      quote! {
+        if let Ok(variant) = serde::Deserialize::deserialize(&value) {
+          return Ok(Self::#name(variant));
+        }
+      }
     }
   }
 }
 
 impl ToTokens for DiscriminatedDeserializeImplFragment<'_> {
   fn to_tokens(&self, tokens: &mut TokenStream) {
-    let name = self.name;
-    let disc_field = self.discriminator_field;
+    let name = &self.0.name;
+    let disc_field = &self.0.discriminator_field;
+    let arms = self.0.variants_by_tag().into_iter().map(|(tag, variants)| {
+      let decode = Self::decode(&variants);
+      quote! { Some(#tag) => #decode }
+    });
 
-    let variant_arms: Vec<TokenStream> = self
-      .arms
+    let missing_tag = quote! { serde::de::Error::missing_field(#disc_field) };
+    let unknown_tag = quote! {
+      serde::de::Error::custom(format!("Unknown discriminator value '{}' for field '{}'", other, #disc_field))
+    };
+    let attempts = self
+      .0
+      .variants
       .iter()
-      .flat_map(|arm| {
-        let variant_name = &arm.variant_name;
-        arm.discriminator_values.iter().map(move |disc_value| {
-          quote! {
-            Some(#disc_value) => serde_json::from_value(value)
-              .map(Self::#variant_name)
-              .map_err(serde::de::Error::custom)
-          }
-        })
-      })
-      .collect::<Vec<TokenStream>>();
-
-    let none_handling = if let Some(fb) = self.fallback_variant {
+      .filter(|variant| variant.untagged)
+      .map(Self::attempt)
+      .collect::<Vec<_>>();
+    let other_arms = if !attempts.is_empty() {
+      quote! {
+        tag => {
+          #(#attempts)*
+          Err(tag.map_or_else(|| #missing_tag, |other| #unknown_tag))
+        }
+      }
+    } else if let Some(fallback) = &self.0.fallback {
+      let fallback = &fallback.variant_name;
       quote! {
         None => serde_json::from_value(value)
-          .map(Self::#fb)
-          .map_err(serde::de::Error::custom)
+          .map(Self::#fallback)
+          .map_err(serde::de::Error::custom),
+        Some(other) => Err(#unknown_tag),
       }
     } else {
       quote! {
-        None => Err(serde::de::Error::missing_field(#disc_field))
+        None => Err(#missing_tag),
+        Some(other) => Err(#unknown_tag),
       }
+    };
+    let find_tag = if self.0.scalar_tags {
+      quote! {
+        let tag = value
+          .get(#disc_field)
+          .map(|tag| tag.as_str().map_or_else(|| tag.to_string(), str::to_owned));
+        match tag.as_deref()
+      }
+    } else {
+      quote! { match value.get(#disc_field).and_then(|v| v.as_str()) }
     };
 
     let ts = quote! {
@@ -1187,13 +1236,9 @@ impl ToTokens for DiscriminatedDeserializeImplFragment<'_> {
           D: serde::Deserializer<'de>,
         {
           let value = serde_json::Value::deserialize(deserializer)?;
-          match value.get(#disc_field).and_then(|v| v.as_str()) {
-            #(#variant_arms,)*
-            #none_handling,
-            Some(other) => Err(serde::de::Error::custom(format!(
-              "Unknown discriminator value '{}' for field '{}'",
-              other, #disc_field
-            ))),
+          #find_tag {
+            #(#arms,)*
+            #other_arms
           }
         }
       }
@@ -1244,16 +1289,10 @@ impl ToTokens for DiscriminatedEnumFragment<'_> {
       .map(|v| DiscriminatedDefaultImplFragment::new(name, v));
 
     let serialize_impl = matches!(self.def.serde_mode, SerdeMode::SerializeOnly | SerdeMode::Both)
-      .then(|| DiscriminatedSerializeImplFragment::new(name, self.def.all_variants()));
+      .then(|| DiscriminatedSerializeImplFragment(self.def));
 
-    let deserialize_impl = matches!(self.def.serde_mode, SerdeMode::DeserializeOnly | SerdeMode::Both).then(|| {
-      DiscriminatedDeserializeImplFragment::new(
-        name,
-        &self.def.discriminator_field,
-        &self.def.variants,
-        self.def.fallback.as_ref(),
-      )
-    });
+    let deserialize_impl = matches!(self.def.serde_mode, SerdeMode::DeserializeOnly | SerdeMode::Both)
+      .then(|| DiscriminatedDeserializeImplFragment(self.def));
 
     let methods_impl = EnumMethodsImplFragment::new(name, self.vis, &self.def.methods);
 

@@ -10,7 +10,7 @@ One-way data flow. Each stage consumes the previous stage's output and never wri
 | # | Stage | Entry point |
 |---|---|---|
 | 1 | Parse spec (JSON/YAML auto-detected) | `oas3` crate, `utils/spec.rs` |
-| 2 | Build dependency graph, cycles, merged schemas, discriminators | `schema_registry.rs` |
+| 2 | Resolve schema references, build dependency graph, merge schemas and assign Rust names | `utils/refs.rs`, `schema_registry.rs`, `naming/name_index.rs` |
 | 3 | Collect operations and webhooks | `operation_registry.rs` |
 | 4 | Convert schemas -> `Vec<RustType>` | `converter/` (`SchemaConverter`) |
 | 5 | Convert operations -> `Vec<OperationInfo>` + types + usage | `converter/operations.rs` |

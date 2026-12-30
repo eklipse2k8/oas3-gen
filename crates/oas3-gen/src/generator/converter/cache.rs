@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+  collections::{BTreeMap, BTreeSet, HashMap},
+  sync::{Arc, OnceLock},
+};
 
 use indexmap::IndexMap;
 use oas3::spec::ObjectSchema;
@@ -6,18 +9,20 @@ use oas3::spec::ObjectSchema;
 use super::hashing::CanonicalSchema;
 use crate::{
   generator::{
-    ast::{EnumToken, OperationSecurity, RustType, StructDef, StructToken, TypeRef},
+    ast::{DefaultAtom, EnumToken, OperationSecurity, RustType, StructDef, StructToken, TypeAliasToken, TypeRef},
     naming::{
       identifiers::{ensure_unique, to_rust_type_name},
       name_index::SchemaPrecomputed,
     },
+    schema_registry::SchemaRegistry,
   },
-  utils::{SchemaMap, UnionFingerprint, UnionFingerprints, build_union_fingerprints},
+  utils::{UnionFingerprint, UnionFingerprints, build_union_fingerprints},
 };
 
 #[derive(Default, Debug, Clone)]
 struct NameRegistry {
   used_names: BTreeSet<String>,
+  top_level_names: BTreeSet<String>,
 }
 
 impl NameRegistry {
@@ -232,30 +237,14 @@ impl TypeRefRegistry {
   }
 }
 
-#[derive(Default, Debug, Clone)]
-struct SchemaNameRegistry {
-  names: BTreeSet<String>,
-}
-
-impl SchemaNameRegistry {
-  /// Returns `true` if the given schema name exists in the registry.
-  ///
-  /// Checks both original schema names and Rust-converted type names.
-  fn contains(&self, name: &str) -> bool {
-    self.names.contains(name)
-  }
-
-  /// Extends the registry with multiple names.
-  fn extend(&mut self, names: impl IntoIterator<Item = String>) {
-    self.names.extend(names);
-  }
-}
-
 pub struct TypeRegistration {
   pub assigned_name: String,
   pub canonical: CanonicalSchema,
   pub enum_values: Option<Vec<String>>,
 }
+
+/// Named set elements whose hashability depends on generated types.
+pub type SetElements = BTreeMap<DefaultAtom, Arc<OnceLock<bool>>>;
 
 #[derive(Debug, Clone, Default)]
 pub struct SharedSchemaCache {
@@ -264,9 +253,10 @@ pub struct SharedSchemaCache {
   enums: EnumRegistry,
   unions: UnionRegistry,
   pub types: TypeCollector,
+  pub set_elements: SetElements,
   structs: StructIndex,
   type_refs: TypeRefRegistry,
-  schema_names: SchemaNameRegistry,
+  schema_names: BTreeMap<String, String>,
   union_fingerprints: UnionFingerprints,
   credentials: CredentialsRegistry,
 }
@@ -351,6 +341,7 @@ impl SharedSchemaCache {
     let canonical = CanonicalSchema::from_schema(schema)?;
     let rust_name = to_rust_type_name(name);
     self.schemas.record(canonical, rust_name.clone());
+    self.names.top_level_names.insert(rust_name.clone());
     self.names.reserve(rust_name);
     Ok(())
   }
@@ -383,6 +374,9 @@ impl SharedSchemaCache {
 
     if let Some(ref values) = enum_cache_key
       && let Some(existing_name) = self.enums.lookup(values)
+      && (self.enums.is_registered(values)
+        || !self.names.is_allocated(existing_name)
+        || self.names.top_level_names.contains(existing_name))
     {
       return Ok(TypeRegistration {
         assigned_name: existing_name.to_string(),
@@ -482,38 +476,29 @@ impl SharedSchemaCache {
     Ok(())
   }
 
-  /// Updates the name field of a struct or enum definition to the given name,
-  /// leaving other type variants unchanged.
+  /// Applies the final registered name to an inline type.
   pub fn apply_name_to_type(mut type_def: RustType, name: &str) -> RustType {
     match &mut type_def {
       RustType::Struct(s) => s.name = StructToken::from(name.to_string()),
       RustType::Enum(e) => e.name = EnumToken::new(name),
+      RustType::DiscriminatedEnum(e) => e.name = EnumToken::new(name),
+      RustType::TypeAlias(a) => a.name = TypeAliasToken::new(name),
       _ => {}
     }
     type_def
   }
 
-  /// Returns `true` if the given schema name exists in the registry.
-  ///
-  /// Checks both original schema names and Rust-converted type names.
-  pub fn contains_schema_name(&self, name: &str) -> bool {
-    self.schema_names.contains(name)
+  /// The component that defines a named Rust type, used when building constructors.
+  pub fn schema_name(&self, name: &str) -> Option<&str> {
+    self.schema_names.get(name).map(String::as_str)
   }
 
-  /// Initializes the cache with schema names and union fingerprints from the spec.
-  ///
-  /// This should be called after parsing the OpenAPI spec to populate the cache
-  /// with top-level schema names and union deduplication mappings.
-  pub fn initialize_from_schemas(&mut self, schemas: &SchemaMap) {
-    let schema_names = schemas
-      .keys()
-      .flat_map(|schema_name| {
-        let rust_name = to_rust_type_name(schema_name);
-        vec![schema_name.clone(), rust_name]
-      })
-      .collect::<Vec<_>>();
-    self.schema_names.extend(schema_names);
-    self.union_fingerprints = build_union_fingerprints(schemas);
+  /// Index component definitions before converting any of their users.
+  pub fn initialize_from_schemas(&mut self, registry: &SchemaRegistry) {
+    for name in registry.schemas().keys() {
+      self.schema_names.insert(registry.rust_name(name), name.clone());
+    }
+    self.union_fingerprints = build_union_fingerprints(registry.schemas());
   }
 
   /// Returns the schema name for a union with the given variant references, or `None` if not registered.

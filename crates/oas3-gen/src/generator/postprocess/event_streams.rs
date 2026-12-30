@@ -23,6 +23,8 @@ use crate::{
 /// are all such structs and that nothing but a stream refers to. Any other item is the
 /// payload of each event's `data`.
 ///
+/// A variant that no event name selects is left out of a union keyed by `event`.
+///
 /// A client reads every item as an `oas3_gen_support::SseFrame`. A frame struct only
 /// streams refer to becomes an alias of the frame it reads; one that other types or
 /// bodies also use stays a struct, and streams read the frame type in its place. A
@@ -88,6 +90,7 @@ impl FrameTypes {
           }
         }
         RustType::DiscriminatedEnum(def) if frame_unions.contains_key(&def.name.to_atom()) => {
+          def.retain_tagged();
           def.sse_frame = true;
           for (variant, member) in def.variants.iter_mut().zip(&frame_unions[&def.name.to_atom()]) {
             variant.frame = Some(*member);
@@ -170,6 +173,7 @@ fn item_name(item: &TypeRef) -> Option<DefaultAtom> {
 
 /// How each variant of a union keyed by `event` travels, when every variant is a frame
 /// struct.
+/// A variant that no event name selects doesn't count.
 fn keyed_by_event(
   def: &DiscriminatedEnumDef,
   frame_structs: &BTreeMap<DefaultAtom, FrameStruct>,
@@ -180,6 +184,7 @@ fn keyed_by_event(
   def
     .variants
     .iter()
+    .filter(|variant| !variant.discriminator_values.is_empty())
     .map(|variant| {
       let frame = frame_structs.get(&item_name(&variant.type_name)?)?;
       Some(FrameMember {

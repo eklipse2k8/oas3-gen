@@ -1743,6 +1743,7 @@ dependencies = [
  "mediatype",
  "num-format",
  "oas3",
+ "percent-encoding",
  "petgraph",
  "prettyplease",
  "proc-macro2",

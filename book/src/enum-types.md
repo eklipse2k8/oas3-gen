@@ -477,6 +477,22 @@ error, and an unknown tag returns an error naming the unexpected value. Serializ
 delegates to the inner struct, whose `const` `type` field supplies the tag (see
 [Constant Properties](./schema-types.md#constant-properties)).
 
+A discriminator mapping can use a reference or a component name. For example,
+`"text": "#/components/schemas/TextBlock"` and `"text": "TextBlock"` select the same
+variant. Numeric and boolean tags use their text in the mapping, so `"100"` matches
+the number `100`. When two unions map different tags to the same object, its field
+keeps the incoming value, as `Playmate.kind` does for `Visit` and `Outing`.
+
+Branches omitted from the mapping use their own `const`, `enum`, or nested mapping.
+If several branches share a tag, the enum tries them in order. With a partial mapping,
+a referenced object that lists no tags can use its original component name. Without
+a mapping, the union stays [untagged](#untagged-unions) if a referenced branch has
+no tag or every branch lists the same tags.
+
+When the tag is missing or unknown, the enum also tries branches that can't carry
+a tag. The petstore's `Activity` accepts `"nap"`, `0`, and `true` alongside tagged
+objects. Each constant keeps its JSON type, so `Activity::Value0` rejects `"0"`.
+
 ### Inferred Discriminators
 
 Many OpenAPI specifications omit the `discriminator` keyword even when every branch
@@ -570,10 +586,20 @@ pub enum ArrayOrSingle {
 ```
 
 - Variants wrapping a plain `String` move to the end, because a plain `String` accepts
-  every JSON string. The petstore's `ChatModelChoice` lists `{ "type": "string" }`
+  every JSON string. Only a trailing `serde_json::Value`, which accepts anything, stays
+  behind them. The petstore's `ChatModelChoice` lists `{ "type": "string" }`
   before `{ "$ref": "#/components/schemas/ChatModel" }`, yet the generated enum puts
   `ChatModel(ChatModel)` first so `"chat-1.0"` decodes as
   `ChatModel(ChatModel::Chat10)` rather than falling into `String`.
+
+### Reading Unions from Text
+
+A union whose variants each wrap one text-compatible value implements
+[`Display`][rustdoc-display] and [`FromStr`][rustdoc-from-str] for paths, headers,
+and cookies. Parsing tries each variant in order. If a string branch accepts any
+text, a numeric branch must print back the original text, even through type aliases.
+For example, the petstore's `PetTag` reads `"7"` as `Number(7)` and `"007"` as
+`Text("007")`, preserving the leading zeros.
 
 ### Union Defaults
 

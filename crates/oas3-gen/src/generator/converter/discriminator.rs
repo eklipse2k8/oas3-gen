@@ -1,19 +1,55 @@
-use std::rc::Rc;
+use std::{
+  borrow::Cow,
+  collections::{BTreeMap, BTreeSet},
+  iter,
+  rc::Rc,
+};
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use itertools::Itertools;
-use oas3::spec::ObjectSchema;
+use oas3::spec::{Discriminator, ObjectSchema, SchemaType};
 
 use crate::{
   generator::{
     ast::{
-      DiscriminatedVariant, Documentation, EnumMethod, EnumToken, EnumVariantToken, RustType, TypeRef, VariantDef,
+      DiscriminatedVariant, Documentation, EnumToken, EnumVariantToken, RustPrimitive, RustType, TypeRef, VariantDef,
     },
-    converter::ConverterContext,
-    naming::identifiers::{split_pascal_case, strip_parent_prefix, to_rust_type_name},
+    converter::{ConverterContext, union_types::UnionVariantSpec},
+    naming::identifiers::{ensure_unique, split_pascal_case, strip_parent_prefix},
+    schema_registry::SchemaRegistry,
   },
-  utils::parse_schema_ref_path,
+  utils::{SchemaExt, SchemaResolveExt},
 };
+
+/// How a union's discriminator recognizes one branch.
+#[derive(Debug, Clone, Default)]
+pub struct BranchTags {
+  /// The tags that select the branch.
+  pub values: Vec<String>,
+  /// Whether the branch is tried when no tag selects a branch.
+  pub untagged: bool,
+  /// Whether the branch lists tags that aren't strings.
+  pub scalar: bool,
+  /// The JSON scalar of an inline constant branch.
+  pub constant: Option<serde_json::Value>,
+}
+
+/// What a union branch's own schema says about the discriminator property.
+#[derive(Debug, Default)]
+struct ListedTags {
+  /// The values that the schema allows, or that its own `mapping` lists.
+  values: Vec<String>,
+  /// Whether the branch is a base or a union, which picks a type of its own.
+  dispatches: bool,
+  /// Whether the schema is an object, which carries its tag as a property.
+  is_object: bool,
+  /// Whether the schema declares the property.
+  is_declared: bool,
+  /// Whether `values` aren't strings.
+  scalar: bool,
+  /// Whether the property can hold the schema's name.
+  admits_name: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscriminatorConverter {
@@ -43,33 +79,58 @@ impl DiscriminatorConverter {
   /// The discriminator's `propertyName` becomes the serde tag field, and each entry
   /// in the discriminator's `mapping` becomes an enum variant wrapping a boxed type.
   /// A fallback variant is added to capture unknown discriminator values.
+  /// The values that map to the base itself belong to it.
   pub fn build_base_discriminated_enum(
     &self,
     name: &str,
     schema: &ObjectSchema,
     fallback_type: &str,
   ) -> anyhow::Result<RustType> {
-    let tag_field = schema
+    let discriminator = schema
       .discriminator
       .as_ref()
-      .map(|d| &d.property_name)
       .ok_or_else(|| anyhow::anyhow!("missing discriminator property for schema '{name}'"))?;
 
-    let enum_name = to_rust_type_name(name);
-    let mut variants = self.build_variants_from_mapping(&enum_name, schema);
-    if self.context.config().sort_enum_variants() {
-      variants = variants
-        .into_iter()
-        .sorted_by(|a, b| a.variant_name.as_str().cmp(b.variant_name.as_str()))
-        .collect();
+    let graph = self.context.graph();
+    let enum_name = graph.rust_name(name);
+    let mut targets = IndexMap::<_, Vec<_>>::new();
+    let mut own = vec![];
+    for (tag, target) in SchemaRegistry::mapping_targets(discriminator) {
+      if graph.rust_name(&target) == enum_name {
+        own.push(tag);
+      } else if self
+        .context
+        .reachable_schemas
+        .as_ref()
+        .is_none_or(|filter| filter.contains(&target))
+      {
+        targets.entry(target).or_default().push(tag);
+      }
     }
-
     let fallback_name = split_pascal_case(&enum_name)
       .last()
       .cloned()
       .unwrap_or_else(|| enum_name.clone());
+    let mut used = BTreeSet::from([fallback_name.clone()]);
+    let mut variants = vec![];
+    for (target, tags) in targets {
+      let type_name = graph.rust_name(&target);
+      let variant_name = ensure_unique(&strip_parent_prefix(&enum_name, &type_name), &used);
+      used.insert(variant_name.clone());
+      variants.push(
+        DiscriminatedVariant::builder()
+          .variant_name(EnumVariantToken::new(variant_name))
+          .discriminator_values(tags)
+          .type_name(TypeRef::new(type_name).with_boxed())
+          .build(),
+      );
+    }
+    if self.context.config().sort_enum_variants() {
+      variants.sort_by(|a, b| a.variant_name.as_str().cmp(b.variant_name.as_str()));
+    }
 
     let fallback = DiscriminatedVariant::builder()
+      .discriminator_values(own)
       .variant_name(EnumVariantToken::new(fallback_name))
       .type_name(TypeRef::new(fallback_type).with_boxed())
       .build();
@@ -78,159 +139,186 @@ impl DiscriminatorConverter {
       RustType::discriminated_enum()
         .name(&EnumToken::from_raw(enum_name))
         .docs(Documentation::from_optional(schema.description.as_ref()))
-        .discriminator_field(tag_field.clone())
+        .discriminator_field(discriminator.property_name.clone())
         .variants(variants)
         .maybe_fallback(Some(fallback))
         .call(),
     )
   }
 
-  /// Extracts discriminated enum variants from the effective discriminator mapping.
-  ///
-  /// Groups discriminator tag values by their target schema, producing one variant
-  /// per schema. Variant names strip any common prefix with `parent_name` to reduce
-  /// redundancy (e.g., parent "Pet" with child "PetCat" yields variant "Cat").
-  ///
-  /// Uses the effective mapping from the schema registry, which handles both
-  /// explicit mappings and implicit mappings synthesized from `const` values.
-  ///
-  /// Unreachable schemas (filtered by operation selection) are excluded.
-  /// Returns an empty vector if no effective mapping is available.
-  pub fn build_variants_from_mapping(&self, parent_name: &str, schema: &ObjectSchema) -> Vec<DiscriminatedVariant> {
-    let Some(mapping) = self.context.graph().effective_mapping(schema) else {
+  /// Explicit mappings take precedence over listed values. Shared values select every
+  /// matching branch, while an implicit name belongs to its first claimant.
+  pub fn branch_tags(&self, discriminator: &Discriminator, branches: &[UnionVariantSpec]) -> Option<Vec<BranchTags>> {
+    let graph = self.context.graph();
+    let property = &discriminator.property_name;
+    let by_target = SchemaRegistry::mapping_targets(discriminator)
+      .into_iter()
+      .map(|(value, target)| (graph.alias_target(&target), value))
+      .into_group_map();
+    let has_mapping = !by_target.is_empty();
+    let mut mapped = BTreeSet::new();
+    let mut open = BTreeSet::new();
+    let mut claims = Vec::with_capacity(branches.len());
+    for branch in branches {
+      let listed = self.listed_tags(branch, property);
+      let values = branch
+        .ref_name
+        .as_ref()
+        .and_then(|name| by_target.get(&graph.alias_target(name)))
+        .cloned()
+        .unwrap_or_default();
+      mapped.extend(values.iter().cloned());
+      if values.is_empty() || listed.dispatches {
+        open.extend(listed.values.iter().cloned());
+      }
+      claims.push((branch, listed, values));
+    }
+    open.retain(|value| !mapped.contains(value));
+    let mut taken = mapped;
+    taken.extend(open.iter().cloned());
+
+    let mut tags = Vec::with_capacity(branches.len());
+    for (branch, listed, mut values) in claims {
+      let has_list = !listed.values.is_empty();
+      values.extend(listed.values.into_iter().filter(|value| open.contains(value)));
+      let lacks_property = values.is_empty() && !listed.is_declared;
+      if values.is_empty() {
+        let names = self.own_names(branch, property, has_mapping && listed.admits_name);
+        values.extend(names.into_iter().filter(|name| taken.insert(name.clone())));
+      }
+      tags.push(BranchTags {
+        untagged: !listed.is_object || lacks_property || (values.is_empty() && !has_list),
+        values,
+        scalar: listed.scalar,
+        constant: branch.resolved_schema.const_value.clone(),
+      });
+    }
+
+    let selects_any = tags.iter().any(|tags| !tags.values.is_empty());
+    let selects_every_reference =
+      iter::zip(&tags, branches).all(|(tags, branch)| !tags.values.is_empty() || branch.ref_name.is_none());
+    let tells_apart = tags.len() == 1 || !tags.iter().map(|tags| &tags.values).all_equal();
+    (selects_any && (has_mapping || (selects_every_reference && tells_apart))).then_some(tags)
+  }
+
+  /// Returns the values that a referenced branch goes by when it has no other: the one its schema
+  /// carries as the subtype of a base, then, if `admits_name`, its schema name.
+  fn own_names(&self, branch: &UnionVariantSpec, property: &str, admits_name: bool) -> Vec<String> {
+    let Some(name) = &branch.ref_name else {
       return vec![];
     };
-
-    let is_reachable = |name: &String| {
-      self
-        .context
-        .reachable_schemas
-        .as_ref()
-        .is_none_or(|filter| filter.contains(name))
-    };
-
-    mapping
-      .iter()
-      .filter_map(|(tag, ref_path)| {
-        let name = parse_schema_ref_path(ref_path)?;
-        is_reachable(&name).then_some((tag.clone(), name))
-      })
-      .fold(IndexMap::<String, Vec<String>>::new(), |mut acc, (tag, name)| {
-        acc.entry(name).or_default().push(tag);
-        acc
-      })
+    let graph = self.context.graph();
+    let inherited = graph
+      .parent(name)
+      .and_then(|parent| graph.resolved(parent))
+      .and_then(|schema| schema.discriminator.as_ref())
+      .filter(|discriminator| discriminator.property_name == property)
+      .map(SchemaRegistry::mapping_targets)
       .into_iter()
-      .map(|(schema_name, tags)| {
-        let type_name = to_rust_type_name(&schema_name);
-        let variant_name = strip_parent_prefix(parent_name, &type_name);
+      .flatten()
+      .filter_map(|(tag, target)| (target == *name).then_some(tag));
+    let implicit = admits_name.then(|| name.clone());
+    inherited.chain(implicit).collect()
+  }
 
+  /// Reads what a branch's own schema says about the discriminator `property`.
+  fn listed_tags(&self, branch: &UnionVariantSpec, property: &str) -> ListedTags {
+    let graph = self.context.graph();
+    let own = &branch.resolved_schema;
+    let is_base = branch
+      .ref_name
+      .as_ref()
+      .is_some_and(|name| !graph.subtypes(name).is_empty());
+    if own.has_union() || is_base {
+      let values = own
+        .discriminator
+        .iter()
+        .filter(|discriminator| discriminator.property_name == property)
+        .flat_map(|discriminator| SchemaRegistry::mapping_targets(discriminator).into_keys())
+        .collect();
+      return ListedTags {
+        values,
+        dispatches: true,
+        is_object: is_base,
+        is_declared: is_base,
+        ..Default::default()
+      };
+    }
+
+    let merged = if own.has_intersection() {
+      graph.merge_inline(own).map_or(Cow::Borrowed(own), Cow::Owned)
+    } else {
+      Cow::Borrowed(own)
+    };
+    let declared = merged
+      .properties
+      .get(property)
+      .and_then(|declared| declared.resolve_object(graph.spec()).ok());
+    let values = declared.as_ref().map(SchemaExt::declared_tags).unwrap_or_default();
+    ListedTags {
+      dispatches: false,
+      is_object: merged.declares_object(),
+      is_declared: declared.is_some(),
+      scalar: declared.as_ref().is_some_and(|declared| {
+        declared.is_numeric()
+          || declared.is_single_type(SchemaType::Boolean)
+          || declared
+            .const_value
+            .iter()
+            .chain(&declared.enum_values)
+            .any(|value| value.is_number() || value.is_boolean())
+      }),
+      admits_name: merged.declares_object()
+        && values.is_empty()
+        && declared.as_ref().is_none_or(SchemaExt::is_string_type),
+      values,
+    }
+  }
+
+  /// Match tags after sorting, then choose the first non-recursive default in dispatch order.
+  pub fn tagged_variants(
+    &self,
+    discriminator: &Discriminator,
+    variants: &[VariantDef],
+    mut tags: BTreeMap<EnumVariantToken, BranchTags>,
+    derivable: &BTreeSet<EnumVariantToken>,
+  ) -> Vec<DiscriminatedVariant> {
+    let mut tagged = variants
+      .iter()
+      .map(|variant| {
+        let BranchTags {
+          values,
+          untagged,
+          constant,
+          ..
+        } = tags.remove(&variant.name).expect("each branch has a tag decision");
+        let payload = variant.single_wrapped_type();
         DiscriminatedVariant::builder()
-          .variant_name(EnumVariantToken::new(variant_name))
-          .discriminator_values(tags)
-          .type_name(TypeRef::new(type_name).with_boxed())
+          .variant_name(variant.name.clone())
+          .type_name(payload.map_or_else(|| TypeRef::new(RustPrimitive::Unit), Clone::clone))
+          .maybe_constant(constant.filter(|_| payload.is_none()))
+          .discriminator_values(values)
+          .untagged(untagged)
           .build()
       })
-      .collect()
-  }
+      .collect::<Vec<_>>();
 
-  /// Attempts to convert a union enum into a discriminated enum using the
-  /// effective discriminator mapping.
-  ///
-  /// Returns `Some(RustType::DiscriminatedEnum)` if:
-  /// - The schema has a discriminator
-  /// - An effective mapping is available (explicit or synthesized from `const`)
-  /// - Every mapping entry has a corresponding variant in the provided list
-  ///
-  /// Returns `None` if conversion is not possible, indicating the original union
-  /// enum should be used.
-  pub fn try_upgrade_to_discriminated(
-    &self,
-    name: &str,
-    schema: &ObjectSchema,
-    variants: &[VariantDef],
-    methods: Vec<EnumMethod>,
-  ) -> Option<RustType> {
-    let discriminator = schema.discriminator.as_ref()?;
-    let mapping = &self.context.graph().effective_mapping(schema)?;
-
-    if !Self::all_mappings_have_variants(variants, mapping) {
-      return None;
+    if !self.context.config().sort_enum_variants() && discriminator.mapping.is_some() {
+      let positions = SchemaRegistry::mapping_targets(discriminator);
+      tagged.sort_by_key(|variant| {
+        variant
+          .discriminator_values
+          .first()
+          .and_then(|value| positions.get_index_of(value))
+          .unwrap_or(positions.len())
+      });
     }
-
-    let mut discriminated_variants = Self::convert_to_discriminated_variants(variants, mapping);
-    if self.context.config().sort_enum_variants() {
-      discriminated_variants = discriminated_variants
-        .into_iter()
-        .sorted_by(|a, b| a.variant_name.as_str().cmp(b.variant_name.as_str()))
-        .collect();
+    if let Some(default) = tagged
+      .iter_mut()
+      .find(|variant| derivable.contains(&variant.variant_name))
+    {
+      default.default = true;
     }
-
-    Some(
-      RustType::discriminated_enum()
-        .name(&EnumToken::from_raw(name))
-        .docs(Documentation::from_optional(schema.description.as_ref()))
-        .discriminator_field(discriminator.property_name.clone())
-        .variants(discriminated_variants)
-        .methods(methods)
-        .call(),
-    )
-  }
-
-  /// Returns `true` if every schema referenced in the discriminator mapping
-  /// has a corresponding variant in the provided list.
-  ///
-  /// This ensures a union-to-discriminated conversion will not lose any
-  /// discriminator cases.
-  fn all_mappings_have_variants(variants: &[VariantDef], mapping: &IndexMap<String, String>) -> bool {
-    if variants.is_empty() || mapping.is_empty() {
-      return false;
-    }
-
-    let known_types = variants
-      .iter()
-      .filter_map(VariantDef::unboxed_type_name)
-      .collect::<IndexSet<_>>();
-
-    mapping.values().all(|ref_path| {
-      parse_schema_ref_path(ref_path).is_some_and(|name| known_types.contains(&to_rust_type_name(&name)))
-    })
-  }
-
-  /// Converts union variants to discriminated variants by associating each with
-  /// its discriminator tag values from the mapping.
-  ///
-  /// Groups tags that map to the same schema into a single variant. Preserves
-  /// the original variant name and inner type from the source `VariantDef`.
-  /// Mapping entries without matching variants are skipped.
-  fn convert_to_discriminated_variants(
-    variants: &[VariantDef],
-    mapping: &IndexMap<String, String>,
-  ) -> Vec<DiscriminatedVariant> {
-    mapping
-      .iter()
-      .filter_map(|(tag, ref_path)| {
-        let type_name = parse_schema_ref_path(ref_path).map(|n| to_rust_type_name(&n))?;
-        Some((type_name, tag.clone()))
-      })
-      .fold(IndexMap::<String, Vec<String>>::new(), |mut acc, (type_name, tag)| {
-        acc.entry(type_name).or_default().push(tag);
-        acc
-      })
-      .into_iter()
-      .filter_map(|(type_name, tags)| {
-        let variant = variants
-          .iter()
-          .find(|v| v.unboxed_type_name() == Some(type_name.clone()))?;
-        let inner_type = variant.single_wrapped_type()?;
-
-        Some(
-          DiscriminatedVariant::builder()
-            .variant_name(variant.name.clone())
-            .type_name(inner_type.clone())
-            .discriminator_values(tags)
-            .build(),
-        )
-      })
-      .collect()
+    tagged
   }
 }

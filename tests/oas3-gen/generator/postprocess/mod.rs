@@ -1,6 +1,8 @@
 mod multipart;
 mod response;
 mod serde_usage;
+mod unique_items;
+mod validation;
 
 use anyhow::Context as _;
 use oas3_gen::generator::{CodegenConfig, GenerationTarget, TypesMode, codegen::GeneratedFileType};
@@ -14,7 +16,10 @@ struct GeneratedFile {
 
 impl GeneratedFile {
   fn types(spec_json: &str, target: GenerationTarget) -> anyhow::Result<Self> {
-    let config = CodegenConfig::builder().target(target).build();
+    Self::with_config(spec_json, CodegenConfig::builder().target(target).build())
+  }
+
+  fn with_config(spec_json: &str, config: CodegenConfig) -> anyhow::Result<Self> {
     let output =
       crate::make_orchestrator_with_config(oas3::from_json(spec_json)?, config).generate(&TypesMode, "spec.json")?;
     let code = output.code.code(&GeneratedFileType::Types).context("types output")?;
@@ -43,8 +48,8 @@ impl GeneratedFile {
     Ok(derives)
   }
 
-  fn fields(&self, name: &str) -> anyhow::Result<Vec<String>> {
-    let fields = self
+  fn struct_fields(&self, name: &str) -> anyhow::Result<&syn::Fields> {
+    self
       .file
       .items
       .iter()
@@ -52,9 +57,13 @@ impl GeneratedFile {
         syn::Item::Struct(def) if def.ident == name => Some(&def.fields),
         _ => None,
       })
-      .with_context(|| format!("no struct named {name}"))?;
+      .with_context(|| format!("no struct named {name}"))
+  }
+
+  fn fields(&self, name: &str) -> anyhow::Result<Vec<String>> {
     Ok(
-      fields
+      self
+        .struct_fields(name)?
         .iter()
         .map(|field| format!("{}: {}", tokens(&field.ident), tokens(&field.ty)))
         .collect(),
@@ -79,16 +88,34 @@ impl GeneratedFile {
     )
   }
 
-  fn parse_response_methods(&self) -> impl Iterator<Item = (String, &syn::ImplItemFn)> {
-    self.file.items.iter().filter_map(|item| {
-      let syn::Item::Impl(block) = item else {
-        return None;
-      };
-      block.items.iter().find_map(|member| match member {
-        syn::ImplItem::Fn(method) if method.sig.ident == "parse_response" => Some((tokens(&block.self_ty), method)),
+  fn methods(&self) -> impl Iterator<Item = (String, &syn::ImplItemFn)> {
+    self
+      .file
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        syn::Item::Impl(block) => Some(block),
         _ => None,
       })
-    })
+      .flat_map(|block| block.items.iter().map(move |member| (block, member)))
+      .filter_map(|(block, member)| match member {
+        syn::ImplItem::Fn(method) => Some((tokens(&block.self_ty), method)),
+        _ => None,
+      })
+  }
+
+  fn method_inputs(&self, owner: &str) -> Vec<String> {
+    self
+      .methods()
+      .filter(|(name, _)| name == owner)
+      .map(|(_, method)| tokens(&method.sig.inputs))
+      .collect()
+  }
+
+  fn parse_response_methods(&self) -> impl Iterator<Item = (String, &syn::ImplItemFn)> {
+    self
+      .methods()
+      .filter(|(_, method)| method.sig.ident == "parse_response")
   }
 
   fn response_types(&self) -> Vec<String> {

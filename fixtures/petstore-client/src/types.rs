@@ -320,6 +320,263 @@ impl Health {
     })
   }
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default, bon::Builder)]
+pub struct Walk {
+  pub kind: WalkKind,
+  pub distance: i64,
+}
+#[derive(
+  Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default, bon::Builder,
+)]
+pub struct Fetch {
+  pub kind: FetchKind,
+  #[validate(length(min = 1u64))]
+  pub toy: String,
+}
+/// Either of two objects that share the kind `play`, or a scalar constant.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Activity {
+  Walk(Walk),
+  Fetch(Fetch),
+  Nap,
+  Value0,
+  True,
+}
+impl Default for Activity {
+  fn default() -> Self {
+    Self::Walk(<Walk>::default())
+  }
+}
+impl serde::Serialize for Activity {
+  fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+  where
+    S: serde::Serializer,
+  {
+    match self {
+      Self::Walk(v) => v.serialize(serializer),
+      Self::Fetch(v) => v.serialize(serializer),
+      Self::Nap => serde::Serialize::serialize(&("nap"), serializer),
+      Self::Value0 => serde::Serialize::serialize(&(0i64), serializer),
+      Self::True => serde::Serialize::serialize(&(true), serializer),
+    }
+  }
+}
+impl<'de> serde::Deserialize<'de> for Activity {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value.get("kind").and_then(|v| v.as_str()) {
+      Some("walk") => serde_json::from_value(value)
+        .map(Self::Walk)
+        .map_err(serde::de::Error::custom),
+      Some("play") => {
+        if let Ok(variant) = serde::Deserialize::deserialize(&value) {
+          return Ok(Self::Walk(variant));
+        }
+        serde_json::from_value(value)
+          .map(Self::Fetch)
+          .map_err(serde::de::Error::custom)
+      }
+      Some("fetch") => serde_json::from_value(value)
+        .map(Self::Fetch)
+        .map_err(serde::de::Error::custom),
+      tag => {
+        if value == "nap" {
+          return Ok(Self::Nap);
+        }
+        if value == 0i64 {
+          return Ok(Self::Value0);
+        }
+        if value == true {
+          return Ok(Self::True);
+        }
+        Err(tag.map_or_else(
+          || serde::de::Error::missing_field("kind"),
+          |other| {
+            serde::de::Error::custom(format!(
+              "Unknown discriminator value '{}' for field '{}'",
+              other, "kind"
+            ))
+          },
+        ))
+      }
+    }
+  }
+}
+#[derive(
+  Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default, bon::Builder,
+)]
+pub struct Playmate {
+  #[validate(length(min = 1u64))]
+  pub kind: String,
+  #[validate(length(min = 1u64))]
+  pub name: String,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Visit {
+  Playmate(Playmate),
+  Walk(Walk),
+}
+impl Default for Visit {
+  fn default() -> Self {
+    Self::Playmate(<Playmate>::default())
+  }
+}
+impl serde::Serialize for Visit {
+  fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+  where
+    S: serde::Serializer,
+  {
+    match self {
+      Self::Playmate(v) => v.serialize(serializer),
+      Self::Walk(v) => v.serialize(serializer),
+    }
+  }
+}
+impl<'de> serde::Deserialize<'de> for Visit {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value.get("kind").and_then(|v| v.as_str()) {
+      Some("guest") => serde_json::from_value(value)
+        .map(Self::Playmate)
+        .map_err(serde::de::Error::custom),
+      Some("walk") => serde_json::from_value(value)
+        .map(Self::Walk)
+        .map_err(serde::de::Error::custom),
+      None => Err(serde::de::Error::missing_field("kind")),
+      Some(other) => Err(serde::de::Error::custom(format!(
+        "Unknown discriminator value '{}' for field '{}'",
+        other, "kind"
+      ))),
+    }
+  }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outing {
+  Playmate(Playmate),
+  Fetch(Fetch),
+}
+impl Default for Outing {
+  fn default() -> Self {
+    Self::Playmate(<Playmate>::default())
+  }
+}
+impl serde::Serialize for Outing {
+  fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+  where
+    S: serde::Serializer,
+  {
+    match self {
+      Self::Playmate(v) => v.serialize(serializer),
+      Self::Fetch(v) => v.serialize(serializer),
+    }
+  }
+}
+impl<'de> serde::Deserialize<'de> for Outing {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value.get("kind").and_then(|v| v.as_str()) {
+      Some("friend") => serde_json::from_value(value)
+        .map(Self::Playmate)
+        .map_err(serde::de::Error::custom),
+      Some("fetch") => serde_json::from_value(value)
+        .map(Self::Fetch)
+        .map_err(serde::de::Error::custom),
+      None => Err(serde::de::Error::missing_field("kind")),
+      Some(other) => Err(serde::de::Error::custom(format!(
+        "Unknown discriminator value '{}' for field '{}'",
+        other, "kind"
+      ))),
+    }
+  }
+}
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default, bon::Builder)]
+#[serde(default)]
+pub struct Bite {
+  #[doc(hidden)]
+  #[serde(skip_deserializing)]
+  #[default(Some(100i64))]
+  #[builder(skip = Some(100i64))]
+  pub code: Option<i64>,
+  pub severity: Option<String>,
+}
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default, bon::Builder)]
+#[serde(default)]
+pub struct Escape {
+  #[default(200i64)]
+  #[builder(default = 200i64)]
+  pub code: i64,
+  pub route: Option<String>,
+}
+/// Tagged by an integer, whose text the mapping lists for one branch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incident {
+  Bite(Bite),
+  Escape(Escape),
+}
+impl Default for Incident {
+  fn default() -> Self {
+    Self::Bite(<Bite>::default())
+  }
+}
+impl serde::Serialize for Incident {
+  fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+  where
+    S: serde::Serializer,
+  {
+    match self {
+      Self::Bite(v) => v.serialize(serializer),
+      Self::Escape(v) => v.serialize(serializer),
+    }
+  }
+}
+impl<'de> serde::Deserialize<'de> for Incident {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let tag = value
+      .get("code")
+      .map(|tag| tag.as_str().map_or_else(|| tag.to_string(), str::to_owned));
+    match tag.as_deref() {
+      Some("100") => serde_json::from_value(value)
+        .map(Self::Bite)
+        .map_err(serde::de::Error::custom),
+      Some("200") => serde_json::from_value(value)
+        .map(Self::Escape)
+        .map_err(serde::de::Error::custom),
+      None => Err(serde::de::Error::missing_field("code")),
+      Some(other) => Err(serde::de::Error::custom(format!(
+        "Unknown discriminator value '{}' for field '{}'",
+        other, "code"
+      ))),
+    }
+  }
+}
+impl Incident {
+  #[must_use]
+  pub fn bite(severity: Option<String>) -> Self {
+    Self::Bite(Bite {
+      severity,
+      ..Default::default()
+    })
+  }
+  #[must_use]
+  pub fn escape() -> Self {
+    Self::Escape(Escape::default())
+  }
+}
 #[serde_with::skip_serializing_none]
 #[derive(
   Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default, bon::Builder,
@@ -1878,12 +2135,59 @@ impl core::str::FromStr for ErrorType {
     }
   }
 }
+pub type TagNumber = i64;
+pub type TagText = String;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[serde(untagged)]
+pub enum PetTag {
+  #[default]
+  Number(TagNumber),
+  Text(TagText),
+}
+impl core::fmt::Display for PetTag {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::Number(v) => write!(f, "{v}"),
+      Self::Text(v) => write!(f, "{v}"),
+    }
+  }
+}
+impl core::str::FromStr for PetTag {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    s.parse::<TagNumber>()
+      .ok()
+      .filter(|value| value.to_string() == s)
+      .map(Self::Number)
+      .or_else(|| s.parse::<TagText>().ok().map(Self::Text))
+      .ok_or_else(|| format!("unknown variant '{s}'"))
+  }
+}
 /// Nullable union of primitives
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum NullableStringOrNumber {
   Number(f64),
   String(String),
+}
+impl core::fmt::Display for NullableStringOrNumber {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::Number(v) => write!(f, "{v}"),
+      Self::String(v) => write!(f, "{v}"),
+    }
+  }
+}
+impl core::str::FromStr for NullableStringOrNumber {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    s.parse::<f64>()
+      .ok()
+      .filter(|value| value.to_string() == s)
+      .map(Self::Number)
+      .or_else(|| s.parse::<String>().ok().map(Self::String))
+      .ok_or_else(|| format!("unknown variant '{s}'"))
+  }
 }
 /// A single text block or an array of them
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
@@ -2154,6 +2458,24 @@ impl ChatModelChoice {
   #[must_use]
   pub fn chat11() -> Self {
     Self::ChatModel(ChatModel::Chat11)
+  }
+}
+impl core::fmt::Display for ChatModelChoice {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::ChatModel(v) => write!(f, "{v}"),
+      Self::String(v) => write!(f, "{v}"),
+    }
+  }
+}
+impl core::str::FromStr for ChatModelChoice {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    s.parse::<ChatModel>()
+      .ok()
+      .map(Self::ChatModel)
+      .or_else(|| s.parse::<String>().ok().map(Self::String))
+      .ok_or_else(|| format!("unknown variant '{s}'"))
   }
 }
 /// A union of constants, generated as a value enum
@@ -2519,7 +2841,7 @@ pub struct ListPetsRequestQuery {
   /// Only return pets with this status
   pub status: Option<PetStatus>,
   /// Only return pets that carry every listed tag
-  #[serde_as(as = "Option<oas3_gen_support::StringWithCommaSeparator>")]
+  #[serde_as(as = "Option<oas3_gen_support::StringWithCommaSeparator<String>>")]
   pub tags: Option<Vec<String>>,
 }
 #[derive(Debug, Clone, PartialEq, oas3_gen_support::Default)]
@@ -2721,10 +3043,10 @@ pub struct SearchPetsRequestQuery {
   /// An untyped filter expression
   pub filter: Option<serde_json::Value>,
   /// Space-separated species names
-  #[serde_as(as = "Option<oas3_gen_support::StringWithSpaceSeparator>")]
+  #[serde_as(as = "Option<oas3_gen_support::StringWithSpaceSeparator<String>>")]
   pub species: Option<Vec<String>>,
   /// Pipe-separated coat colors
-  #[serde_as(as = "Option<oas3_gen_support::StringWithPipeSeparator>")]
+  #[serde_as(as = "Option<oas3_gen_support::StringWithPipeSeparator<String>>")]
   pub colors: Option<Vec<String>>,
   /// Pets carrying any of these tags, one `tags=` pair per tag
   pub tags: Option<Vec<String>>,
@@ -5388,6 +5710,58 @@ impl AdoptPetStatusChangedRequest {
     Ok(ApiResponse::Other(Box::new(req)))
   }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
+pub enum WalkKind {
+  #[serde(rename = "walk")]
+  #[default]
+  Walk,
+  #[serde(rename = "play")]
+  Play,
+}
+impl core::fmt::Display for WalkKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::Walk => write!(f, "walk"),
+      Self::Play => write!(f, "play"),
+    }
+  }
+}
+impl core::str::FromStr for WalkKind {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    match s {
+      "walk" => Ok(Self::Walk),
+      "play" => Ok(Self::Play),
+      _ => Err(format!("unknown variant '{}', expected one of: {}", s, "walk, play")),
+    }
+  }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
+pub enum FetchKind {
+  #[serde(rename = "fetch")]
+  #[default]
+  Fetch,
+  #[serde(rename = "play")]
+  Play,
+}
+impl core::fmt::Display for FetchKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::Fetch => write!(f, "fetch"),
+      Self::Play => write!(f, "play"),
+    }
+  }
+}
+impl core::str::FromStr for FetchKind {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    match s {
+      "fetch" => Ok(Self::Fetch),
+      "play" => Ok(Self::Play),
+      _ => Err(format!("unknown variant '{}', expected one of: {}", s, "fetch, play")),
+    }
+  }
+}
 /// Event type
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, oas3_gen_support::Default)]
 pub enum AdoptionFeedEventType {
@@ -5782,6 +6156,24 @@ pub enum ModelFilterModel {
   #[default]
   Enum(ModelFilterModelEnum),
   Enum2(ModelFilterModelEnum2),
+}
+impl core::fmt::Display for ModelFilterModel {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      Self::Enum(v) => write!(f, "{v}"),
+      Self::Enum2(v) => write!(f, "{v}"),
+    }
+  }
+}
+impl core::str::FromStr for ModelFilterModel {
+  type Err = String;
+  fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+    s.parse::<ModelFilterModelEnum>()
+      .ok()
+      .map(Self::Enum)
+      .or_else(|| s.parse::<ModelFilterModelEnum2>().ok().map(Self::Enum2))
+      .ok_or_else(|| format!("unknown variant '{s}'"))
+  }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]

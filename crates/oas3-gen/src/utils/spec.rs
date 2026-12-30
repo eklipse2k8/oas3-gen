@@ -180,18 +180,23 @@ impl SpecLoader {
 }
 
 /// Escapes a key for use as one segment of a JSON pointer.
-fn escape_pointer_segment(key: &str) -> String {
+pub fn escape_pointer_segment(key: &str) -> String {
   key.replace('~', "~0").replace('/', "~1")
+}
+
+/// Reads the key that one segment of a JSON pointer escapes.
+pub fn unescape_pointer_segment(segment: &str) -> String {
+  segment.replace("~1", "/").replace("~0", "~")
 }
 
 /// The JSON pointer to the node a document walk is visiting, kept in one buffer that
 /// grows and shrinks with the walk.
 #[derive(Default)]
-struct PointerBuf(String);
+pub(super) struct PointerBuf(String);
 
 impl PointerBuf {
   /// Appends `key` as an escaped segment, returning the length to truncate back to.
-  fn push(&mut self, key: &str) -> usize {
+  pub(super) fn push(&mut self, key: &str) -> usize {
     let mark = self.0.len();
     self.0.push('/');
     for ch in key.chars() {
@@ -205,17 +210,17 @@ impl PointerBuf {
   }
 
   /// Appends an array index segment, returning the length to truncate back to.
-  fn push_index(&mut self, index: usize) -> usize {
+  pub(super) fn push_index(&mut self, index: usize) -> usize {
     let mark = self.0.len();
     let _ = write!(self.0, "/{index}");
     mark
   }
 
-  fn truncate(&mut self, mark: usize) {
+  pub(super) fn truncate(&mut self, mark: usize) {
     self.0.truncate(mark);
   }
 
-  fn as_str(&self) -> &str {
+  pub(super) fn as_str(&self) -> &str {
     &self.0
   }
 }
@@ -283,7 +288,7 @@ impl PathItemRefs {
       .get("$ref")
       .and_then(Value::as_str)
       .and_then(|reference| reference.strip_prefix(Self::PREFIX))
-      .map(|name| name.replace("~1", "/").replace("~0", "~"))
+      .map(unescape_pointer_segment)
     {
       let target = components.get(&name)?.as_object()?;
       if !visited.insert(name) {

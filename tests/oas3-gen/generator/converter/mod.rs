@@ -149,9 +149,9 @@ fn convert(spec_json: &str, config: CodegenConfig) -> Converted {
   let mut stats = GenerationStats::default();
   let mut registry = SchemaRegistry::new(&spec, &mut stats);
   let mut cache = SharedSchemaCache::new();
-  cache.initialize_from_schemas(registry.schemas());
+  cache.initialize_from_schemas(&registry);
   let fingerprints = cache.union_fingerprints().clone();
-  let operation_registry = OperationRegistry::with_filters(&spec, None, None, &config.fn_name_overrides);
+  let operation_registry = OperationRegistry::with_filters(registry.spec(), None, None, &config.fn_name_overrides);
   let (_, reachable) = registry.initialize(&operation_registry, config.include_all_schemas(), &fingerprints);
   let registry = Arc::new(registry);
   let names = registry.scan_and_compute_names().expect("schema names compute");

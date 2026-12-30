@@ -1,0 +1,76 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Schema references", "version": "1.0.0" },
+  "paths": {
+    "/echo": {
+      "post": {
+        "operationId": "echo",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Unknown" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Echoed value",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Unknown" } } }
+          }
+        }
+      }
+    },
+    "/holders": {
+      "post": {
+        "operationId": "createHolder",
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Holder" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored holder",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Holder" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Holder": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "attributes": { "$ref": "#/components/schemas/Attributes" },
+          "history": { "type": "array", "items": { "$ref": "#/components/schemas/Attributes" } },
+          "page": { "$ref": "#/components/schemas/Page%3CItem%3E" },
+          "entry": { "$ref": "#/components/schemas/entry" },
+          "choice": { "$ref": "#/components/schemas/Choice" },
+          "pick": { "$ref": "#/components/schemas/choice" },
+          "joined": { "$ref": "#/components/schemas/aBC" },
+          "split": { "$ref": "#/components/schemas/a_bC" },
+          "numbered": { "$ref": "#/components/schemas/Abc2" }
+        }
+      },
+      "aBC": { "type": "object", "properties": { "one": { "type": "string" } } },
+      "a_bC": { "type": "object", "properties": { "two": { "type": "integer" } } },
+      "Abc2": { "type": "object", "properties": { "three": { "type": "boolean" } } },
+      "Page<Item>": { "type": "object", "properties": { "next": { "type": "string" } } },
+      "entry": { "type": "object", "properties": { "id": { "type": "integer" } } },
+      "Entry": { "type": "object", "properties": { "kind": { "type": "string" } } },
+      "choice": { "$ref": "#/components/schemas/Choice" },
+      "Choice": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/Lost" },
+          { "type": "string" },
+          { "$ref": "#/components/schemas/Entry" }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "lost": "#/components/schemas/Lost",
+            "gone": "Gone",
+            "entry": "#/components/schemas/Entry"
+          }
+        }
+      }
+    }
+  }
+}

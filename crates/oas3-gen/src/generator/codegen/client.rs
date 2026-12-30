@@ -450,7 +450,7 @@ fn credential_value(scheme: &CredentialScheme) -> Ident {
 #[derive(Clone)]
 enum ResponseKind {
   Enum {
-    response: OperationResponse,
+    response: Box<OperationResponse>,
     request_type: String,
   },
   Typed {
@@ -488,7 +488,7 @@ impl ResponseParsingFragment {
     if let Some(response) = &op.response {
       return Self {
         kind: ResponseKind::Enum {
-          response: response.clone(),
+          response: Box::new(response.clone()),
           request_type: op.request_type.as_ref().unwrap().to_string(),
         },
       };

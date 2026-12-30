@@ -40,7 +40,7 @@ primitive and format becomes:
 | `type: integer` (default or `int64`) | `i64` (`int8`–`int64` and `uint8`–`uint64` map to the matching signed or unsigned integer) |
 | `type: number` (default or `double`) | `f64` (`float` maps to `f32`) |
 | `type: boolean` | `bool` |
-| `type: array` | [`Vec<T>`][rustdoc-vec], or [`indexmap::IndexSet<T>`][rustdoc-indexmap-set] with `uniqueItems: true` |
+| `type: array` | [`Vec<T>`][rustdoc-vec], or [`indexmap::IndexSet<T>`][rustdoc-indexmap-set] with `uniqueItems: true` and a hashable `T` |
 | `type: object` with `additionalProperties` only | [`indexmap::IndexMap<String, T>`][rustdoc-indexmap-map] |
 | Untyped schema or empty `type: object` | [`serde_json::Value`][rustdoc-serde-json-value] |
 
@@ -48,6 +48,16 @@ Properties that aren't listed in `required`, or that allow `null` (such as
 `"type": ["string", "null"]`), are wrapped in [`Option<T>`][rustdoc-option]. A schema
 property marked `deprecated: true` (such as `Pet.tag` in the petstore) carries Rust's
 `#[deprecated]` attribute on its generated field.
+
+A component with a `oneOf` or `anyOf` that wraps a single reference or primitive
+becomes an alias for that type. For example, `oneOf: [{ $ref: Pet }]` names `Pet`,
+while `anyOf: [{ $ref: Pet }, { type: null }]` names `Option<Pet>`. A single `const`
+branch produces a one-variant enum.
+
+A missing component reference becomes `serde_json::Value`, including in JSON request
+and response bodies. In a union, this branch moves to the end because it accepts any
+value. A discriminator mapping to a missing component is ignored. Both cases produce
+a warning with the location and the missing name.
 
 ## Generated Names
 
@@ -60,7 +70,9 @@ adjusts the Rust identifier according to these rules:
 | A property named after a keyword, such as `type` or `match` | `r#type` | Rust keywords require the raw identifier prefix |
 | A property named `crate`, `self`, or `super` | `crate_`, `self_`, `super_` | These keywords cannot be raw identifiers |
 | A property starting with a digit, such as `2fa` | `_2fa` | Rust identifiers cannot start with a digit |
+| An optional property named `errors`, `err`, or `entry` whose validation uses a variable of that name | `errors_`, `err_`, `entry_` | The `validator` derive would confuse the field with its own variable |
 | A schema named after a prelude item, such as `Option` or `Vec` | `OptionType` | Avoids shadowing standard prelude types |
+| A schema whose Rust name another, different schema already has, such as `fields` next to `Fields` | `Fields2` | Each schema needs its own type |
 | A schema named `Self` | `SelfType` | `Self` cannot be a raw identifier |
 | A schema named `S` | `SType` | Generated server handlers reserve `S` for the service type |
 | A schema starting with a digit, such as `123Response` | `T123Response` | Rust identifiers cannot start with a digit |
@@ -81,7 +93,11 @@ The generator also chooses runtime collection types that preserve insertion orde
 - Map schemas (`additionalProperties`) become
   [`indexmap::IndexMap<String, T>`][rustdoc-indexmap-map].
 - Arrays with `uniqueItems: true` become
-  [`indexmap::IndexSet<T>`][rustdoc-indexmap-set].
+  [`indexmap::IndexSet<T>`][rustdoc-indexmap-set] when `T` is `Eq + Hash`: strings,
+  integers, booleans, dates, UUIDs, untyped JSON values, and enums whose variants hold only
+  such types. An enum that a set holds derives `Eq` and `Hash` to qualify. Arrays of
+  structs, floats, or maps stay [`Vec<T>`][rustdoc-vec], because those element types can't
+  be hashed.
 
 In the petstore's `Pet` struct, `tags` declares `uniqueItems: true` and becomes
 `Option<indexmap::IndexSet<String>>`, while `vaccinations` becomes
@@ -89,7 +105,7 @@ In the petstore's `Pet` struct, `tags` declares `uniqueItems: true` and becomes
 modules in an existing crate, add `indexmap` with its `serde` feature to your
 `Cargo.toml` (workspace crate output adds it automatically).
 
-A `uniqueItems` field also receives a `serde_with::SetPreventDuplicates` adapter so
+A `uniqueItems` set field also receives a `serde_with::SetPreventDuplicates` adapter so
 that deserializing a JSON array with duplicate entries fails instead of silently
 dropping the duplicates:
 

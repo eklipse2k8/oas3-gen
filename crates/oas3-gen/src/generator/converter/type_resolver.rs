@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{iter::successors, rc::Rc};
 
 use anyhow::{Context, Result};
 use inflections::Inflect;
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
   generator::{
-    ast::{RustPrimitive, TypeRef},
+    ast::{RustPrimitive, TypeRef, types::UniqueItems},
     converter::ConverterContext,
     naming::{constants::VARIANT_KIND_SUFFIX, identifiers::strip_parent_prefix, inference::CommonVariantName},
   },
@@ -71,13 +71,9 @@ impl TypeResolver {
 
   /// Resolves a schema to a type reference without cache lookup.
   ///
-  /// Checks for title-based type references, union types, primitive types,
+  /// Checks for union types, primitive types,
   /// nullable wrappers, and const values in that order.
   fn resolve_type_uncached(&self, schema: &ObjectSchema) -> Result<TypeRef> {
-    if let Some(type_ref) = self.try_type_ref_by_title(schema) {
-      return Ok(type_ref);
-    }
-
     let union_variants = if !schema.one_of.is_empty() {
       Some(&schema.one_of)
     } else if !schema.any_of.is_empty() {
@@ -153,7 +149,7 @@ impl TypeResolver {
   /// For primitive types at ref targets, returns the primitive directly.
   /// For wrapper unions (nullable ref), unwraps to the inner type.
   /// Otherwise, returns a reference to the named schema type.
-  fn resolve_ref(&self, ref_path: &str, schema: &ObjectSchema) -> Result<ConversionOutput<TypeRef>> {
+  pub(super) fn resolve_ref(&self, ref_path: &str, schema: &ObjectSchema) -> Result<ConversionOutput<TypeRef>> {
     let ref_name =
       parse_schema_ref_path(ref_path).ok_or_else(|| anyhow::anyhow!("Invalid reference path: {ref_path}"))?;
 
@@ -227,6 +223,12 @@ impl TypeResolver {
       anyhow::bail!("Expected oneOf or anyOf variants for inline union");
     };
 
+    if let [variant] = variants
+      && self.is_wrapper_union(schema)?
+    {
+      return self.resolve_property(parent_name, property_name, &self.resolve(variant)?, variant);
+    }
+
     if let Some(type_ref) = self.try_nullable_union(schema)? {
       return Ok(ConversionOutput::new(type_ref));
     }
@@ -268,7 +270,6 @@ impl TypeResolver {
       return Ok(None);
     };
 
-    let unique = self.preserve_unique_items(schema);
     let singular = cruet::to_singular(property_name).to_pascal_case();
 
     let result = if items.is_inline_object() {
@@ -282,14 +283,8 @@ impl TypeResolver {
       return Ok(None);
     };
 
-    let vec_type = TypeRef {
-      boxed: false,
-      ..result.result
-    }
-    .with_vec()
-    .with_unique_items(unique);
-
-    Ok(Some(ConversionOutput::with_inline_types(vec_type, result.inline_types)))
+    let array = self.array_of(schema, result.result);
+    Ok(Some(ConversionOutput::with_inline_types(array, result.inline_types)))
   }
 
   /// Creates a union type for array items containing `oneOf`/`anyOf`.
@@ -310,22 +305,6 @@ impl TypeResolver {
     };
 
     self.union_type(items, variants, &final_name)
-  }
-
-  /// Attempts to resolve a schema by its `title` to a named schema reference.
-  ///
-  /// Returns `None` if the schema has no title, has an explicit type, or
-  /// the title doesn't match a known schema name.
-  fn try_type_ref_by_title(&self, schema: &ObjectSchema) -> Option<TypeRef> {
-    if schema.schema_type.is_some() {
-      return None;
-    }
-    let title = schema.title.as_ref()?;
-    self
-      .context
-      .graph()
-      .contains(title)
-      .then(|| self.context.graph().type_ref(title))
   }
 
   /// Attempts to recognize a nullable union (exactly one non-null variant).
@@ -383,6 +362,14 @@ impl TypeResolver {
   /// nullable wrapper, or can be simplified to a single ref or primitive.
   /// Returns `None` if a new enum type must be generated.
   pub fn try_union(&self, variants: &[Schema]) -> Result<Option<TypeRef>> {
+    if let [variant] = variants
+      && let Some(schema) = variant.as_inline()
+      && schema.is_primitive()
+      && !schema.is_null()
+    {
+      return self.resolve_type(schema).map(Some);
+    }
+
     let refs = extract_union_fingerprint(variants);
 
     if refs.len() > 1
@@ -432,14 +419,10 @@ impl TypeResolver {
 
   /// Attempts to extract a simple type from a resolved schema.
   ///
-  /// Recognizes arrays, strings, single-variant unions, and title references.
+  /// Recognizes arrays, strings, and single-variant unions.
   fn try_simple_fallback_type(&self, schema: &ObjectSchema) -> Result<Option<TypeRef>> {
     if schema.is_array() {
-      let item = self.array_item_type(schema)?;
-      let unique = self.preserve_unique_items(schema);
-      return Ok(Some(
-        TypeRef::new(item.to_rust_type()).with_vec().with_unique_items(unique),
-      ));
+      return Ok(Some(self.array_type(schema)?));
     }
 
     if schema.is_string() {
@@ -450,12 +433,6 @@ impl TypeResolver {
       && let Some(name) = single_variant.schema_ref_name()
     {
       return Ok(Some(self.context.graph().type_ref(&name)));
-    }
-
-    if let Some(ref title) = schema.title
-      && self.context.graph().get(title).is_some()
-    {
-      return Ok(Some(self.context.graph().type_ref(title)));
     }
 
     Ok(None)
@@ -478,11 +455,7 @@ impl TypeResolver {
         Ok(TypeRef::new(RustPrimitive::Value))
       }
       SchemaType::Null => Ok(TypeRef::new(RustPrimitive::Unit).with_option()),
-      SchemaType::Array => {
-        let item = self.array_item_type(schema)?;
-        let unique = self.preserve_unique_items(schema);
-        Ok(TypeRef::new(item.to_rust_type()).with_vec().with_unique_items(unique))
-      }
+      SchemaType::Array => self.array_type(schema),
     }
   }
 
@@ -521,14 +494,6 @@ impl TypeResolver {
     Ok(Some(TypeRef::map(self.context.config().map_type_path(), &value)))
   }
 
-  /// Resolves whether an array schema's `uniqueItems` flag should propagate to
-  /// the generated type. With the ordered policy this returns the schema flag
-  /// directly; with the hashed policy it returns `false` so the array stays a
-  /// `Vec<T>` regardless of the spec.
-  fn preserve_unique_items(&self, schema: &ObjectSchema) -> bool {
-    self.context.config().ordered_collections() && schema.unique_items.unwrap_or(false)
-  }
-
   /// Resolves the value type for `additionalProperties`.
   ///
   /// Boolean `true` maps to `serde_json::Value`; schema references
@@ -550,34 +515,79 @@ impl TypeResolver {
     self.resolve_type(&resolved)
   }
 
+  /// Resolves an array schema to `Vec<T>`, or to `IndexSet<T>` for unique items.
+  fn array_type(&self, schema: &ObjectSchema) -> Result<TypeRef> {
+    Ok(self.array_of(schema, self.array_item_type(schema)?))
+  }
+
+  /// Reject concrete types that cannot be hashed before building fields and constructors.
+  /// Enum and alias payloads are checked once all their definitions exist.
+  fn array_of(&self, schema: &ObjectSchema, item: TypeRef) -> TypeRef {
+    if !self.context.config().ordered_collections() || schema.unique_items != Some(true) {
+      return TypeRef::array(item, UniqueItems::Ignore);
+    }
+    let unique = match item.hashable_leaf() {
+      None => UniqueItems::Ignore,
+      Some(RustPrimitive::Custom(name)) => {
+        let mut cache = self.context.cache_mut();
+        let definition = cache
+          .schema_name(name)
+          .and_then(|key| self.context.graph().get(key))
+          .or_else(|| schema.items.as_deref()?.as_inline());
+        match definition {
+          Some(schema) if schema.has_intersection() || schema.is_inline_object() => UniqueItems::Ignore,
+          Some(schema) if schema.has_enum_values() && !schema.has_union() => UniqueItems::Enforce,
+          _ => UniqueItems::IfHashable(cache.set_elements.entry(name.clone()).or_default().clone()),
+        }
+      }
+      Some(_) => UniqueItems::Enforce,
+    };
+    TypeRef::array(item, unique)
+  }
+
   /// Resolves the item type for an array schema.
   ///
-  /// Handles both ref and inline item definitions. Unboxes the result
-  /// since array items don't need boxing for cycle breaking.
+  /// An item that only annotates a ref takes the referenced type.
   fn array_item_type(&self, schema: &ObjectSchema) -> Result<TypeRef> {
     let Some(items_ref) = schema.items.as_deref() else {
       return Ok(TypeRef::new(RustPrimitive::Value));
     };
+    let items_ref = items_ref
+      .as_inline()
+      .and_then(SchemaExt::annotated_ref)
+      .unwrap_or(items_ref);
 
     let items = self.resolve(items_ref)?;
 
-    let type_ref = if let Some(ref_path) = items_ref.ref_path() {
-      self.resolve_ref(ref_path, &items)?.result
-    } else {
-      self.resolve_type(&items)?
-    };
-
-    Ok(TypeRef {
-      boxed: false,
-      ..type_ref
-    })
+    if let Some(ref_path) = items_ref.ref_path() {
+      return Ok(self.resolve_ref(ref_path, &items)?.result);
+    }
+    self.resolve_type(&items)
   }
 
-  /// Returns `true` if the union is a simple nullable wrapper.
+  /// Returns `true` when the wrapper named `name` leads back to itself through other
+  /// wrappers only, so its alias would have no finite type.
+  ///
+  /// A cycle through `name` has at most one step per schema, so a longer walk is going
+  /// around a cycle that `name` only leads into.
+  pub fn is_wrapper_cycle(&self, name: &str) -> bool {
+    let graph = self.context.graph();
+    let spec = self.spec();
+    let wrapped = |name: &str| {
+      let schema = graph.get(name)?;
+      let variant = schema.single_non_null_variant(spec)?;
+      variant.schema_ref_name()
+    };
+
+    successors(wrapped(name), |target| wrapped(target))
+      .take(graph.schemas().len())
+      .any(|target| target == name)
+  }
+
+  /// Returns `true` if the union wraps one type, with or without a null branch.
   ///
   /// A wrapper union has exactly one non-null variant that is either a
-  /// `$ref` or a primitive type. Such unions are unwrapped to `Option<T>`
-  /// rather than generating a separate enum.
+  /// `$ref` or a primitive type. A null branch adds `Option<T>`.
   pub fn is_wrapper_union(&self, schema: &ObjectSchema) -> Result<bool> {
     let Some(variant) = schema.single_non_null_variant(self.spec()) else {
       return Ok(false);
@@ -593,6 +603,7 @@ impl TypeResolver {
       !resolved.has_union()
         && resolved.additional_properties.is_none()
         && !(resolved.is_array() && self.has_union_items(&resolved))
+        && resolved.const_value.is_none()
         && (resolved.is_primitive() || resolved.enum_values.len() > 1),
     )
   }

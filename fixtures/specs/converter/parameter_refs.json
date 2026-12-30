@@ -1,0 +1,30 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Parameter references", "version": "1.0.0" },
+  "paths": {
+    "/things": {
+      "get": {
+        "operationId": "listThings",
+        "parameters": [
+          { "name": "filter", "in": "query", "schema": { "$ref": "#/components/schemas/Filter" } },
+          { "name": "Filter", "in": "query", "schema": { "title": "Filter", "anyOf": [{ "type": "string" }, { "type": "null" }] } },
+          { "name": "order", "in": "query", "schema": { "$ref": "#/components/schemas/SortOrder" } },
+          { "name": "X-Filter", "in": "header", "schema": { "$ref": "#/components/schemas/Filter" } },
+          { "name": "X-Mode", "in": "header", "schema": { "$ref": "#/components/schemas/Mode" } },
+          { "name": "X-Other", "in": "header", "schema": { "$ref": "#/components/schemas/OtherMode" } },
+          { "name": "X-Order", "in": "header", "schema": { "$ref": "#/components/schemas/SortOrder" } }
+        ],
+        "responses": { "204": { "description": "listed" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Filter": { "type": "object", "properties": { "name": { "type": "string" } } },
+      "Mode": { "type": "string", "oneOf": [{ "type": "string", "enum": ["a", "b"] }, { "const": "c" }] },
+      "BaseMode": { "type": "string", "enum": ["a", "b"] },
+      "OtherMode": { "type": "string", "oneOf": [{ "$ref": "#/components/schemas/BaseMode" }, { "const": "c" }] },
+      "SortOrder": { "type": "string", "oneOf": [{ "title": "Filter", "const": "asc" }, { "const": "desc" }] }
+    }
+  }
+}

@@ -56,6 +56,8 @@ impl FieldConverter {
   /// This centralizes the common pattern of resolving the schema reference,
   /// checking for inline enums, resolving to a Rust type, and extracting
   /// validation attributes and default values.
+  ///
+  /// A reference to a union of constants keeps its value enum's text conversions.
   pub fn resolve_with_metadata(
     &self,
     parent_name: &str,
@@ -64,13 +66,20 @@ impl FieldConverter {
     is_required: bool,
   ) -> anyhow::Result<ResolvedFieldData> {
     let spec = self.context.graph().spec();
-    let schema = self.type_resolver.resolve(schema_ref)?;
+    let (schema, schema_ref) = self.resolve_property_schema(schema_ref)?;
+    let references_values = schema_ref.ref_path().is_some()
+      && schema.has_union()
+      && !schema.has_unconstrained_string_variant(spec)
+      && schema.extract_enum_entries(spec).len() > 1;
 
-    let (type_ref, inline_types) = if schema.has_inline_enum(spec) {
+    let (type_ref, inline_types) = if schema.has_inline_enum(spec) || (references_values && schema.is_const_union(spec))
+    {
       let result = self
         .type_resolver
         .resolve_property(parent_name, prop_name, &schema, schema_ref)?;
       (result.result, result.inline_types)
+    } else if references_values && schema.is_string_type() {
+      (TypeRef::new(RustPrimitive::String), vec![])
     } else {
       (self.type_resolver.resolve_type(&schema)?, vec![])
     };
@@ -175,14 +184,19 @@ impl FieldConverter {
     is_required: bool,
     discriminator_mapping: Option<&DiscriminatorMapping>,
   ) -> FieldDef {
-    let discriminator_value = discriminator_mapping
-      .filter(|m| m.field_name == prop_name)
-      .map(|m| m.field_value.as_str());
+    let discriminator_value = match discriminator_mapping {
+      Some(DiscriminatorMapping::Fixed {
+        field_name,
+        field_value,
+      }) if field_name == prop_name => Some(field_value.as_str()),
+      _ => None,
+    };
 
-    let is_base_discriminator = parent_schema
-      .discriminator
-      .as_ref()
-      .is_some_and(|d| d.property_name == prop_name);
+    let is_base_discriminator = !matches!(discriminator_mapping, Some(DiscriminatorMapping::Variable))
+      && parent_schema
+        .discriminator
+        .as_ref()
+        .is_some_and(|d| d.property_name == prop_name);
 
     let is_discriminator = discriminator_value.is_some() || is_base_discriminator;
     let discriminator_has_enum = is_discriminator && prop_schema.has_selectable_values();
@@ -217,12 +231,7 @@ impl FieldConverter {
       BTreeSet::from([SerdeAttribute::Rename(prop_name.to_string())])
     };
 
-    let serde_as_attr = self.customization_for_type(&final_type, prop_schema).or_else(|| {
-      (final_type.unique_items && final_type.is_array).then_some(SerdeAsFieldAttr::UniqueItems {
-        optional: final_type.nullable,
-      })
-    });
-
+    let serde_as_attr = self.customization_for_type(&final_type, prop_schema);
     let field = FieldDef::builder()
       .schema(prop_schema)
       .maybe_default_value(default_value)
@@ -309,33 +318,18 @@ impl FieldConverter {
       return attrs;
     }
 
-    if schema.is_unconstrained_string() {
-      let is_non_string_format = schema.format.as_ref().is_some_and(|f| {
-        matches!(
-          f.as_str(),
-          "date" | "date-time" | "duration" | "time" | "binary" | "byte" | "uuid"
-        )
-      });
+    if schema.is_unconstrained_string() && (type_ref.is_string_like() || type_ref.custom_name().is_some()) {
+      if let Some(length_attr) =
+        ValidationAttribute::length(schema.min_length, schema.max_length, is_required && !type_ref.nullable)
+      {
+        attrs.push(length_attr);
+      }
 
-      if !is_non_string_format {
-        if let Some(length_attr) =
-          ValidationAttribute::length(schema.min_length, schema.max_length, is_required && !type_ref.nullable)
-        {
-          attrs.push(length_attr);
-        }
-
-        if let Some(pattern) = schema.pattern.as_ref() {
-          if Regex::new(pattern).is_ok() {
-            let skip = matches!(
-              &type_ref.base_type,
-              RustPrimitive::DateTime | RustPrimitive::Date | RustPrimitive::Time | RustPrimitive::Uuid
-            );
-            if !skip {
-              attrs.push(ValidationAttribute::Regex(pattern.clone()));
-            }
-          } else {
-            eprintln!("Warning: Invalid regex pattern '{pattern}' for property '{prop_name}'");
-          }
+      if let Some(pattern) = schema.pattern.as_ref() {
+        if Regex::new(pattern).is_ok() {
+          attrs.push(ValidationAttribute::Regex(pattern.clone()));
+        } else {
+          eprintln!("Warning: Invalid regex pattern '{pattern}' for property '{prop_name}'");
         }
       }
       return attrs;

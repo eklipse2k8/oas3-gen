@@ -7,7 +7,7 @@ use crate::generator::{
   codegen::{GeneratedResult, SchemaCodeGenerator, Visibility},
   converter::{
     CodegenConfig, ConverterContext, GenerationTarget, OperationsProcessor, SchemaConverter, SerdeUsageRecorder,
-    cache::SharedSchemaCache,
+    cache::{SetElements, SharedSchemaCache},
   },
   metrics::GenerationStats,
   mode::GenerationMode,
@@ -23,13 +23,15 @@ pub struct Orchestrator {
   spec: Spec,
   visibility: Visibility,
   config: CodegenConfig,
-  operation_registry: OperationRegistry,
+  only_operations: Option<HashSet<String>>,
+  excluded_operations: Option<HashSet<String>>,
 }
 
 struct GenerationArtifacts {
   rust_types: Vec<RustType>,
   operations_info: Vec<OperationInfo>,
   serde_recorder: SerdeUsageRecorder,
+  set_elements: SetElements,
   unique_headers: Vec<HttpHeaderRef>,
   stats: GenerationStats,
   config: CodegenConfig,
@@ -56,13 +58,12 @@ impl Orchestrator {
     only_operations: Option<&HashSet<String>>,
     excluded_operations: Option<&HashSet<String>>,
   ) -> Self {
-    let operation_registry =
-      OperationRegistry::with_filters(&spec, only_operations, excluded_operations, &config.fn_name_overrides);
     Self {
       spec,
       visibility,
       config,
-      operation_registry,
+      only_operations: only_operations.cloned(),
+      excluded_operations: excluded_operations.cloned(),
     }
   }
 
@@ -72,6 +73,7 @@ impl Orchestrator {
       artifacts.rust_types,
       artifacts.operations_info,
       artifacts.serde_recorder.into_usage_map(),
+      artifacts.set_elements,
       artifacts.config.target,
       artifacts.unique_headers,
     );
@@ -114,15 +116,18 @@ impl Orchestrator {
     let mut stats = GenerationStats::default();
     let mut schema_graph = SchemaRegistry::new(&self.spec, &mut stats);
 
+    let operations = OperationRegistry::with_filters(
+      schema_graph.spec(),
+      self.only_operations.as_ref(),
+      self.excluded_operations.as_ref(),
+      &self.config.fn_name_overrides,
+    );
     let mut cache = SharedSchemaCache::new();
-    cache.initialize_from_schemas(schema_graph.schemas());
+    cache.initialize_from_schemas(&schema_graph);
     let union_fingerprints = cache.union_fingerprints().clone();
 
-    let (cycle_info, filtered_schemas) = schema_graph.initialize(
-      &self.operation_registry,
-      self.config.include_all_schemas(),
-      &union_fingerprints,
-    );
+    let (cycle_info, filtered_schemas) =
+      schema_graph.initialize(&operations, self.config.include_all_schemas(), &union_fingerprints);
 
     let schema_graph = Arc::new(schema_graph);
     let schema_names = schema_graph.scan_and_compute_names().unwrap_or_default();
@@ -145,7 +150,7 @@ impl Orchestrator {
     let mut rust_types = converter.convert_all_schemas(filtered_schemas.as_deref(), &mut stats);
 
     let processor = OperationsProcessor::new(context.clone(), &converter);
-    let operation_results = processor.process_all(self.operation_registry.operations());
+    let operation_results = processor.process_all(operations.operations());
 
     rust_types.extend(operation_results.types);
     rust_types.extend(context.cache.borrow_mut().take_types());
@@ -168,6 +173,7 @@ impl Orchestrator {
       rust_types,
       operations_info: operation_results.operations,
       serde_recorder: operation_results.usage_recorder,
+      set_elements: std::mem::take(&mut context.cache_mut().set_elements),
       unique_headers: operation_results.unique_headers.into_iter().collect::<Vec<_>>(),
       stats,
       config: context.config.clone(),

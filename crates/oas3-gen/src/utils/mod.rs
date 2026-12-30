@@ -3,7 +3,7 @@ pub mod schema_ext;
 pub mod spec;
 
 pub use refs::{
-  SchemaInspect, SchemaMap, SchemaRefName, SchemaSet, UnionFingerprint, UnionFingerprints, build_union_fingerprints,
-  extract_union_fingerprint, parse_schema_ref_path,
+  SchemaInspect, SchemaMap, SchemaRefName, SchemaSet, UnionFingerprint, UnionFingerprints, alias_target,
+  build_union_fingerprints, extract_union_fingerprint, parse_schema_ref_path,
 };
-pub use schema_ext::{SchemaExt, SchemaResolveExt, variant_is_nullable};
+pub use schema_ext::{HeadersExt, SchemaExt, SchemaResolveExt, variant_is_nullable};

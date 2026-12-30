@@ -1,12 +1,18 @@
-use std::{collections::BTreeSet, hash::Hash};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  hash::Hash,
+};
 
 use indexmap::{IndexMap, IndexSet};
 use inflections::Inflect;
-use oas3::{Spec, spec::ObjectSchema};
+use oas3::spec::ObjectSchema;
 
 use super::identifiers::{FORBIDDEN_IDENTIFIERS, ensure_unique, to_rust_type_name};
 use crate::{
-  generator::converter::{hashing::CanonicalSchema, union_types::variants_to_cache_key},
+  generator::{
+    converter::{hashing::CanonicalSchema, union_types::variants_to_cache_key},
+    schema_registry::SchemaRegistry,
+  },
   utils::{SchemaExt, SchemaInspect, SchemaMap},
 };
 
@@ -71,13 +77,45 @@ impl CandidateIndex {
 }
 
 pub struct TypeNameIndex<'a> {
-  schemas: &'a SchemaMap,
-  spec: &'a Spec,
+  registry: &'a SchemaRegistry,
 }
 
 impl<'a> TypeNameIndex<'a> {
-  pub fn new(schemas: &'a SchemaMap, spec: &'a Spec) -> Self {
-    Self { schemas, spec }
+  pub fn new(registry: &'a SchemaRegistry) -> Self {
+    Self { registry }
+  }
+
+  /// Reserve existing component identifiers before numbering collisions. The exact spelling
+  /// owns the unsuffixed identifier, then the first declaration. Aliases can share it.
+  pub fn component_names(schemas: &SchemaMap) -> BTreeMap<String, String> {
+    let mut owners = BTreeMap::new();
+    for key in schemas.keys() {
+      let name = to_rust_type_name(key);
+      if name == *key {
+        owners.insert(name, key);
+      } else {
+        owners.entry(name).or_insert(key);
+      }
+    }
+    let mut taken = owners.keys().cloned().collect::<BTreeSet<_>>();
+    let mut names = BTreeMap::new();
+    for (key, schema) in schemas {
+      let name = to_rust_type_name(key);
+      let owner = owners[&name];
+      if key == owner || schema.without_annotations() == schemas[owner].without_annotations() {
+        continue;
+      }
+      let mut suffix = 2;
+      loop {
+        let candidate = to_rust_type_name(&format!("{name}{suffix}"));
+        if taken.insert(candidate.clone()) {
+          names.insert(key.clone(), candidate);
+          break;
+        }
+        suffix += 1;
+      }
+    }
+    names
   }
 
   pub fn scan_and_compute_names(&self) -> anyhow::Result<ScanResult> {
@@ -96,9 +134,11 @@ impl<'a> TypeNameIndex<'a> {
 
   fn collect_all_candidates(&self) -> anyhow::Result<CandidateIndex> {
     self
-      .schemas
+      .registry
+      .schemas()
       .iter()
       .try_fold(CandidateIndex::default(), |acc, (name, schema)| {
+        let name = self.registry.definition_name(name);
         let mut index = self.collect_top_level_candidates(name, schema);
         let inline = self.collect_inline_candidates(name, schema)?;
         index = index.merge(inline);
@@ -110,7 +150,7 @@ impl<'a> TypeNameIndex<'a> {
     let mut index = CandidateIndex::default();
 
     if schema.has_enum_values() {
-      let entries = schema.extract_enum_entries(self.spec);
+      let entries = schema.extract_enum_entries(self.registry.spec());
       index.add_enum_candidate(variants_to_cache_key(&entries), to_rust_type_name(schema_name), true);
     }
 
@@ -132,7 +172,7 @@ impl<'a> TypeNameIndex<'a> {
         let rust_name = to_rust_type_name(&next_parent);
 
         let enum_cache_key = if prop_schema.has_enum_values() {
-          let entries = prop_schema.extract_enum_entries(self.spec);
+          let entries = prop_schema.extract_enum_entries(self.registry.spec());
           let key = variants_to_cache_key(&entries);
           index.add_enum_candidate(key.clone(), rust_name.clone(), false);
           Some(key)
@@ -156,7 +196,12 @@ impl<'a> TypeNameIndex<'a> {
   }
 
   fn existing_rust_names(&self) -> BTreeSet<String> {
-    self.schemas.keys().map(|name| to_rust_type_name(name)).collect()
+    self
+      .registry
+      .schemas()
+      .keys()
+      .map(|name| self.registry.rust_name(name))
+      .collect()
   }
 }
 

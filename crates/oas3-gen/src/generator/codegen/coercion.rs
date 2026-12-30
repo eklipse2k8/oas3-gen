@@ -9,7 +9,11 @@ pub fn json_to_rust_literal(value: &serde_json::Value, rust_type: &TypeRef) -> T
     return quote! { None };
   }
 
-  let base_expr = coerce_to_rust_type(value, &rust_type.base_type);
+  let base_expr = if rust_type.is_array {
+    quote! { Default::default() }
+  } else {
+    coerce_to_rust_type(value, &rust_type.base_type)
+  };
 
   if rust_type.nullable {
     quote! { Some(#base_expr) }

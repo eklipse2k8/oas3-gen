@@ -23,12 +23,11 @@ use crate::{
     converter::ConverterContext,
     naming::{
       constants::{BODY_FIELD_NAME, DEFAULT_MEDIA_TYPE, OCTET_STREAM_MEDIA_TYPE, REQUEST_BODY_SUFFIX},
-      identifiers::to_rust_type_name,
       operations::credentials_field_name,
     },
     operation_registry::OperationEntry,
   },
-  utils::{SchemaExt, SchemaInspect, SchemaRefName, SchemaResolveExt, parse_schema_ref_path},
+  utils::{HeadersExt as _, SchemaExt, SchemaInspect, SchemaRefName, SchemaResolveExt, parse_schema_ref_path},
 };
 
 /// Result of building a request struct for an operation.
@@ -74,7 +73,7 @@ impl RequestConverter {
     body_info: &BodyInfo,
     credentials_type: Option<&StructToken>,
   ) -> anyhow::Result<RequestOutput> {
-    let params = self.param_converter.convert_all(name, &entry.path, &entry.operation)?;
+    let params = self.param_converter.convert_all(name, entry)?;
 
     let ConvertedParams {
       mut main_fields,
@@ -175,7 +174,7 @@ impl BodyInfo {
       let Some(name) = parse_schema_ref_path(ref_path) else {
         return Ok(Self::empty(!is_required));
       };
-      (vec![], to_rust_type_name(&name))
+      (vec![], context.graph().rust_name(&name))
     } else if let Some(schema) = schema_ref.as_inline() {
       let base_name = schema.infer_name_from_context(&entry.path, REQUEST_BODY_SUFFIX);
       let Some(output) = inline_resolver.try_inline_schema(schema, &base_name)? else {
@@ -187,11 +186,15 @@ impl BodyInfo {
     };
 
     let body_type = TypeRef::new(&type_name);
-    let content_category = ContentCategory::from_content_type(content_type);
     let graph = context.graph();
     let body_schema = match schema_ref.schema_ref_name() {
       Some(name) => graph.get(&name),
       None => schema_ref.as_inline(),
+    };
+    let binary = body_schema.is_some_and(|schema| schema.format.as_deref() == Some("binary"));
+    let content_category = match ContentCategory::from_content_type(content_type) {
+      ContentCategory::Text | ContentCategory::Xml if binary => ContentCategory::Binary,
+      category => category,
     };
     let validation_attrs = body_schema
       .filter(|schema| schema.properties.is_empty() && !schema.has_union() && !schema.has_intersection())
@@ -361,17 +364,13 @@ impl MultipartAnalyzer<'_> {
          `form` is used"
       ));
     }
-    for (header, header_ref) in &encoding.headers {
-      if !header.eq_ignore_ascii_case("content-type")
-        && header_ref
-          .resolve(self.spec)
-          .is_ok_and(|header| header.required.unwrap_or(false))
-      {
-        warnings.push(format!(
-          "multipart part `{name}` requires header `{header}`, which generated code does not send"
-        ));
-      }
-    }
+    let required_headers = encoding
+      .headers
+      .declared(self.spec)
+      .filter(|(_, header)| header.required.unwrap_or(false));
+    warnings.extend(required_headers.map(|(header, _)| {
+      format!("multipart part `{name}` requires header `{header}`, which generated code does not send")
+    }));
     warnings
   }
 
@@ -409,7 +408,7 @@ impl ResolvedProperty {
 
   /// Whether the property, or each of its items, is an object, which multipart sends as JSON.
   fn is_structured(&self) -> bool {
-    is_structured(&self.schema) || self.items.as_ref().is_some_and(is_structured)
+    self.schema.declares_object() || self.items.as_ref().is_some_and(SchemaExt::declares_object)
   }
 }
 
@@ -426,11 +425,6 @@ fn is_raw_binary(schema: &ObjectSchema) -> bool {
 /// Returns `true` for schemas the generator sends as file parts.
 fn is_binary(schema: &ObjectSchema) -> bool {
   is_raw_binary(schema) || matches!(schema.format.as_deref(), Some("binary"))
-}
-
-/// Returns `true` for object schemas.
-fn is_structured(schema: &ObjectSchema) -> bool {
-  schema.is_object() || !schema.properties.is_empty() || schema.additional_properties.is_some()
 }
 
 /// The first concrete media type in a comma-separated list, such as an Encoding Object's

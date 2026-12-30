@@ -114,6 +114,7 @@ impl FieldDef {
       };
 
       self.serde_as_attr = Some(SerdeAsFieldAttr::SeparatedList {
+        item: self.rust_type.element_type(),
         separator,
         optional: self.rust_type.nullable,
       });
@@ -240,7 +241,7 @@ where
 {
   pub fn additional_properties(
     self,
-    map_type_path: &str,
+    map_type_path: &'static str,
     value_type: &TypeRef,
   ) -> FieldDefBuilder<SetSerdeAttrs<SetRustType<SetDocs<SetName<S>>>>> {
     self

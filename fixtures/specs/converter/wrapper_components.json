@@ -1,0 +1,44 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Wrapper components", "version": "1.0.0" },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "Pet": {
+        "type": "object",
+        "properties": { "name": { "type": "string" } }
+      },
+      "OnlyPet": { "oneOf": [{ "$ref": "#/components/schemas/Pet" }] },
+      "OnlyCount": { "anyOf": [{ "type": "integer" }] },
+      "MaybePet": {
+        "anyOf": [{ "$ref": "#/components/schemas/Pet" }, { "type": "null" }]
+      },
+      "MaybeText": {
+        "oneOf": [{ "type": "string" }, { "type": "null" }]
+      },
+      "MaybeMaybePet": {
+        "anyOf": [{ "$ref": "#/components/schemas/MaybePet" }, { "type": "null" }]
+      },
+      "CycleA": {
+        "anyOf": [{ "$ref": "#/components/schemas/CycleB" }, { "type": "null" }]
+      },
+      "CycleB": {
+        "anyOf": [{ "$ref": "#/components/schemas/CycleA" }, { "type": "null" }]
+      },
+      "Layout": {
+        "type": "integer",
+        "oneOf": [{ "title": "DEFAULT", "const": 1 }]
+      },
+      "Holder": {
+        "type": "object",
+        "required": ["onlyPet", "count"],
+        "properties": {
+          "onlyPet": { "$ref": "#/components/schemas/OnlyPet" },
+          "count": { "$ref": "#/components/schemas/OnlyCount" },
+          "pet": { "$ref": "#/components/schemas/MaybePet" },
+          "layout": { "$ref": "#/components/schemas/Layout" }
+        }
+      }
+    }
+  }
+}

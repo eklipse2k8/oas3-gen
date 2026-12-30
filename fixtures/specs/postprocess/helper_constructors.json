@@ -1,0 +1,40 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Helper constructors", "version": "1.0.0" },
+  "paths": {
+    "/outcomes": {
+      "post": {
+        "operationId": "postOutcome",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } }
+        },
+        "responses": { "204": { "description": "stored" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Outcome": {
+        "oneOf": [{ "$ref": "#/components/schemas/Rejected" }, { "$ref": "#/components/schemas/Accepted" }, { "$ref": "#/components/schemas/Coded" }]
+      },
+      "Rejected": { "type": "object", "properties": { "errors": { "type": "string", "minLength": 1 } } },
+      "Accepted": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Item" } }
+        }
+      },
+      "Item": { "type": "object", "properties": { "name": { "type": "string" } } },
+      "Coded": {
+        "type": "object",
+        "required": ["codes"],
+        "properties": {
+          "codes": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/components/schemas/Code" } }
+        }
+      },
+      "Code": { "oneOf": [{ "type": "integer" }, { "type": "string" }] }
+    }
+  }
+}

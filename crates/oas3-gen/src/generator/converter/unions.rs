@@ -1,4 +1,8 @@
-use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  iter,
+  rc::Rc,
+};
 
 use anyhow::Context;
 use indexmap::IndexMap;
@@ -15,8 +19,8 @@ use super::{
 use crate::{
   generator::{
     ast::{
-      Documentation, EnumDefault, EnumDefaultValue, EnumVariantToken, RustPrimitive, RustType, TypeRef, VariantContent,
-      VariantDef,
+      Documentation, EnumDefault, EnumDefaultValue, EnumToken, EnumVariantToken, RustPrimitive, RustType, TypeRef,
+      VariantContent, VariantDef,
     },
     converter::{ConverterContext, discriminator::DiscriminatorConverter},
     naming::{
@@ -25,7 +29,7 @@ use crate::{
     },
     schema_registry::SchemaRegistry,
   },
-  utils::{SchemaExt, SchemaInspect, SchemaRefName, SchemaResolveExt, schema_ext::SchemaExtIters},
+  utils::{SchemaExt, SchemaInspect, SchemaRefName, SchemaResolveExt},
 };
 
 #[derive(Clone, Debug)]
@@ -62,6 +66,7 @@ impl EnumConverter {
   /// the original JSON string values.
   pub fn convert_value_enum(&self, name: &str, schema: &ObjectSchema) -> RustType {
     let variants = schema.extract_enum_entries(self.context.graph().spec());
+    let name = self.context.graph().definition_name(name);
     self
       .value_enum_builder
       .build_enum_from_variants(name, schema, variants, false)
@@ -94,10 +99,7 @@ impl EnumConverter {
   /// Returns `None` when any branch carries a payload or no branch has a `const`.
   pub fn try_convert_const_union(&self, name: &str, schema: &ObjectSchema) -> Option<RustType> {
     let spec = self.context.graph().spec();
-    let branches = schema.union_variants().resolve_all(spec).collect::<Vec<_>>();
-    let is_const_union = branches.iter().all(|b| b.is_null() || b.const_value.is_some())
-      && branches.iter().any(|b| b.const_value.is_some());
-    if !is_const_union {
+    if !schema.is_const_union(spec) {
       return None;
     }
 
@@ -151,10 +153,11 @@ impl UnionConverter {
   /// Returns the main enum type plus any inline types generated for anonymous
   /// variant schemas.
   pub fn convert_union(&self, name: &str, schema: &ObjectSchema) -> anyhow::Result<ConversionOutput<RustType>> {
+    let definition = self.context.graph().definition_name(name);
     if let Some(value_enum) = self
       .enum_converter
-      .try_convert_non_exhaustive_enum(name, schema)
-      .or_else(|| self.enum_converter.try_convert_const_union(name, schema))
+      .try_convert_non_exhaustive_enum(definition, schema)
+      .or_else(|| self.enum_converter.try_convert_const_union(definition, schema))
     {
       return Ok(ConversionOutput::new(value_enum));
     }
@@ -188,7 +191,12 @@ impl UnionConverter {
   /// `discriminator` mapping; otherwise produces an untagged enum, whose derived
   /// `Default` is pinned to the first variant in layout order that can't recurse back
   /// into the union, even while the enum has no `Default` to derive.
-  fn collect_union_variants(&self, name: &str, schema: &ObjectSchema) -> anyhow::Result<ConversionOutput<RustType>> {
+  fn collect_union_variants(
+    &self,
+    component: &str,
+    schema: &ObjectSchema,
+  ) -> anyhow::Result<ConversionOutput<RustType>> {
+    let name = self.context.graph().definition_name(component);
     let variants_src = if schema.one_of.is_empty() {
       &schema.any_of
     } else {
@@ -196,11 +204,18 @@ impl UnionConverter {
     };
 
     let (variant_specs, has_null_variant) = self.collect_union_variant_specs(variants_src)?;
+    let discriminator = schema
+      .discriminator
+      .clone()
+      .or_else(|| self.implied_discriminator(schema));
+    let branch_tags = discriminator
+      .as_ref()
+      .and_then(|discriminator| self.discriminator_converter.branch_tags(discriminator, &variant_specs));
 
     let (mut variants, inline_types, derivable) = itertools::process_results(
       variant_specs.into_iter().map(|spec| {
         let output = self.variant_builder.build_variant(name, &spec)?;
-        let derivable = self.can_derive_default(name, &spec, &output.result);
+        let derivable = self.can_derive_default(component, &spec, &output.result);
         anyhow::Ok((output.result, output.inline_types, derivable))
       }),
       |iter| iter.multiunzip::<(Vec<_>, Vec<_>, Vec<_>)>(),
@@ -214,19 +229,20 @@ impl UnionConverter {
       .filter(|(_, derivable)| *derivable)
       .map(|(variant, _)| variant.name.clone())
       .collect::<BTreeSet<_>>();
+    let tags_by_variant = branch_tags.map(|tags| {
+      let names = variants.iter().map(|variant| variant.name.clone());
+      names.zip(tags).collect::<BTreeMap<_, _>>()
+    });
 
     if self.context.config().sort_enum_variants() {
-      variants = variants
-        .into_iter()
-        .sorted_by(|a, b| a.name.as_str().cmp(b.name.as_str()))
-        .collect();
+      variants.sort_by_cached_key(|variant| (accepts_any_value(variant), variant.name.to_string()));
     }
     let pinned_default = variants
       .iter()
       .find(|variant| derivable_names.contains(&variant.name))
       .map(|variant| variant.name.clone());
-    variants = plain_strings_last(variants);
 
+    variants = plain_strings_last(variants);
     let default_mode = self.resolve_default_mode(schema, &mut variants, &inline_types, has_null_variant);
     variants = arrays_first(variants);
 
@@ -236,23 +252,29 @@ impl UnionConverter {
       self.method_generator.build_constructors(&variants, &inline_types, name)
     };
 
-    let mut main_enum = self
-      .discriminator_converter
-      .try_upgrade_to_discriminated(
-        name,
-        &self.with_inferred_discriminator(schema),
-        &variants,
-        methods.clone(),
-      )
-      .unwrap_or_else(|| {
-        RustType::untagged_enum()
-          .name(name)
-          .docs(Documentation::from_optional(schema.description.as_ref()))
-          .variants(variants)
-          .methods(methods)
-          .default_mode(default_mode)
-          .call()
-      });
+    let docs = Documentation::from_optional(schema.description.as_ref());
+    let mut main_enum = if let Some((discriminator, tags)) = discriminator.zip(tags_by_variant) {
+      let scalar_tags = tags.values().any(|tags| tags.scalar);
+      let tagged = self
+        .discriminator_converter
+        .tagged_variants(&discriminator, &variants, tags, &derivable_names);
+      RustType::discriminated_enum()
+        .name(&EnumToken::from_raw(name))
+        .docs(docs)
+        .discriminator_field(discriminator.property_name)
+        .scalar_tags(scalar_tags)
+        .variants(tagged)
+        .methods(methods)
+        .call()
+    } else {
+      RustType::untagged_enum()
+        .name(name)
+        .docs(docs)
+        .variants(variants)
+        .methods(methods)
+        .default_mode(default_mode)
+        .call()
+    };
 
     if let RustType::Enum(enum_def) = &mut main_enum
       && let Some(pinned) = pinned_default
@@ -262,6 +284,7 @@ impl UnionConverter {
     {
       enum_def.variants[position].default = true;
     }
+
     Ok(ConversionOutput::with_inline_types(main_enum, inline_types))
   }
 
@@ -283,39 +306,29 @@ impl UnionConverter {
       .any(|dependency| registry.reaches(dependency, union_name) || (inline_union && registry.is_cyclic(dependency)))
   }
 
-  /// Gives a union that declares no `discriminator` the one its branches imply.
+  /// Returns a discriminator for the first property whose constants tell the branches of a union
+  /// apart, or `None` if no property does.
   ///
   /// When every non-null branch is a `$ref` to an object schema that requires the
   /// same property and fixes it to a distinct string `const`, that property
   /// identifies the branch. Left untagged, the first branch whose fields fit would
   /// win instead, because a constant property is never checked on input.
-  fn with_inferred_discriminator<'s>(&self, schema: &'s ObjectSchema) -> Cow<'s, ObjectSchema> {
-    if schema.discriminator.is_some() {
-      return Cow::Borrowed(schema);
-    }
-
+  /// Branches that accept any value don't count either.
+  fn implied_discriminator(&self, schema: &ObjectSchema) -> Option<Discriminator> {
     let spec = self.context.graph().spec();
     let mut branches = vec![];
     for branch in schema.union_variants() {
-      let Some(ref_path) = branch.ref_path() else {
-        if branch
-          .as_inline()
-          .is_some_and(crate::utils::schema_ext::SchemaExt::is_null)
-        {
-          continue;
-        }
-        return Cow::Borrowed(schema);
-      };
-      let Ok(resolved) = branch.resolve_object(spec) else {
-        return Cow::Borrowed(schema);
-      };
-      if resolved.is_null() {
+      if matches!(branch, Schema::Boolean(_)) || branch.as_inline().is_some_and(is_null_or_unconstrained) {
         continue;
       }
-      branches.push((ref_path.to_string(), resolved));
+      let ref_path = branch.ref_path()?;
+      let resolved = branch.resolve_object(spec).ok()?;
+      if !resolved.is_null() {
+        branches.push((ref_path.to_owned(), resolved));
+      }
     }
     if branches.len() < 2 {
-      return Cow::Borrowed(schema);
+      return None;
     }
 
     let mut tags_by_property = IndexMap::<&str, Vec<String>>::new();
@@ -327,24 +340,13 @@ impl UnionConverter {
       }
     }
 
-    let Some((property, tags)) = tags_by_property
+    let (property, tags) = tags_by_property
       .into_iter()
-      .find(|(_, tags)| tags.len() == branches.len() && tags.iter().all_unique())
-    else {
-      return Cow::Borrowed(schema);
-    };
-
-    let mapping = tags
-      .into_iter()
-      .zip(&branches)
-      .map(|(tag, (ref_path, _))| (tag, ref_path.clone()))
-      .collect();
-    Cow::Owned(ObjectSchema {
-      discriminator: Some(Discriminator {
-        property_name: property.to_string(),
-        mapping: Some(mapping),
-      }),
-      ..schema.clone()
+      .find(|(_, tags)| tags.len() == branches.len() && tags.iter().all_unique())?;
+    let ref_paths = branches.iter().map(|(ref_path, _)| ref_path.clone());
+    Some(Discriminator {
+      property_name: property.to_owned(),
+      mapping: Some(iter::zip(tags, ref_paths).collect()),
     })
   }
 
@@ -425,7 +427,10 @@ impl UnionConverter {
         }
       });
 
-      let base_name = resolved.infer_union_variant_label(ref_name.as_deref(), i);
+      let label = ref_name
+        .as_deref()
+        .map(|name| self.context.graph().definition_name(name));
+      let base_name = resolved.infer_union_variant_label(label, i);
       let variant_name = ensure_unique(&base_name, &seen_names);
       seen_names.insert(variant_name.clone());
 
@@ -440,20 +445,43 @@ impl UnionConverter {
   }
 }
 
+/// Whether an inline union branch is `null` or accepts any value.
+fn is_null_or_unconstrained(branch: &ObjectSchema) -> bool {
+  branch.is_null() || branch.without_annotations() == ObjectSchema::default()
+}
+
 /// Moves variants wrapping a plain `String` after the others, keeping their relative order.
 ///
 /// An untagged enum deserializes into the first variant that accepts the input, and a
 /// `String` accepts every JSON string, so trying it first would shadow wrapped value enums
 /// such as `Chat(Chat)`.
+/// Only the variants at the end that accept any value stay behind it.
 fn plain_strings_last(variants: Vec<VariantDef>) -> Vec<VariantDef> {
+  let last_specific = variants
+    .iter()
+    .rposition(|variant| !is_plain_string(variant) && !accepts_any_value(variant));
   variants
     .into_iter()
-    .sorted_by_key(|variant| {
-      variant
-        .single_wrapped_type()
-        .is_some_and(|t| t.base_type == RustPrimitive::String && !t.is_array)
+    .enumerate()
+    .sorted_by_key(|(position, variant)| {
+      let is_string = is_plain_string(variant);
+      let is_catch_all = !is_string && last_specific.is_none_or(|last| *position > last);
+      (is_catch_all, is_string)
     })
+    .map(|(_, variant)| variant)
     .collect()
+}
+
+/// Whether the variant wraps a plain `String`.
+fn is_plain_string(variant: &VariantDef) -> bool {
+  variant.single_wrapped_type().is_some_and(TypeRef::is_string_like)
+}
+
+/// Whether the variant wraps a `serde_json::Value`, which every JSON value decodes into.
+fn accepts_any_value(variant: &VariantDef) -> bool {
+  variant
+    .single_wrapped_type()
+    .is_some_and(|t| t.base_type == RustPrimitive::Value && !t.is_array)
 }
 
 /// Moves variants wrapping an array ahead of the others, keeping their relative order.

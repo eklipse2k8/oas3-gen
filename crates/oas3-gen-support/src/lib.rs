@@ -29,17 +29,17 @@ impl Separator for PipeSeparator {
 /// De/Serialize a delimited collection using [`Display`] and [`FromStr`] implementation
 ///
 /// An empty string deserializes as an empty collection.
-pub type StringWithCommaSeparator = StringWithSeparator<CommaSeparator, String>;
+pub type StringWithCommaSeparator<T = String> = StringWithSeparator<CommaSeparator, T>;
 
 /// De/Serialize a delimited collection using [`Display`] and [`FromStr`] implementation
 ///
 /// An empty string deserializes as an empty collection.
-pub type StringWithSpaceSeparator = StringWithSeparator<SpaceSeparator, String>;
+pub type StringWithSpaceSeparator<T = String> = StringWithSeparator<SpaceSeparator, T>;
 
 /// De/Serialize a delimited collection using [`Display`] and [`FromStr`] implementation
 ///
 /// An empty string deserializes as an empty collection.
-pub type StringWithPipeSeparator = StringWithSeparator<PipeSeparator, String>;
+pub type StringWithPipeSeparator<T = String> = StringWithSeparator<PipeSeparator, T>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiagnosticsError {

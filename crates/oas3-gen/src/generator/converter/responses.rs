@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use http::header::CONTENT_TYPE;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use oas3::spec::{MediaType, ObjectSchema, Operation, Response, Schema};
@@ -17,11 +16,10 @@ use crate::{
     },
     naming::{
       constants::{CLIENT_RAW_BODY_TYPE, DEFAULT_MEDIA_TYPE, RESPONSE_HEADER_PARENT_SUFFIX},
-      identifiers::to_rust_type_name,
       responses::{self as naming_responses, client_stream_type, server_stream_type},
     },
   },
-  utils::{SchemaExt as _, SchemaInspect, parse_schema_ref_path, schema_ext::SchemaExtIters},
+  utils::{HeadersExt as _, SchemaExt as _, SchemaInspect, parse_schema_ref_path, schema_ext::SchemaExtIters},
 };
 
 /// The media type extensions, without their `x-` prefix, naming the data that ends an
@@ -120,13 +118,9 @@ impl ResponseConverter {
   /// `Content-Type` is skipped, as the OpenAPI specification requires. A header
   /// without a schema is read as a `String`.
   fn header_fields(&self, response: &Response, parent_name: &str) -> anyhow::Result<Vec<FieldDef>> {
-    let spec = self.context.graph().spec();
-
     response
       .headers
-      .iter()
-      .resolve_all(spec)
-      .filter(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_TYPE.as_str()))
+      .declared(self.context.graph().spec())
       .map(|(name, header)| {
         let required = header.required.unwrap_or(false);
         let (rust_type, schema_docs) = match header.schema.as_ref() {
@@ -158,12 +152,12 @@ impl ResponseConverter {
   ///
   /// Gathers type names and media types, returning usage data.
   pub fn extract_metadata(&self, operation: &Operation) -> ResponseMetadataOutput {
-    let spec = self.context.graph().spec();
-    let type_name = naming_responses::extract_response_type_name(spec, operation);
-    let response_types = naming_responses::extract_all_response_types(spec, operation);
+    let graph = self.context.graph();
+    let type_name = naming_responses::extract_response_type_name(graph, operation);
+    let response_types = naming_responses::extract_all_response_types(graph, operation);
 
     let media_types = Self::with_default_media_type(
-      naming_responses::extract_all_response_content_types(spec, operation)
+      naming_responses::extract_all_response_content_types(graph.spec(), operation)
         .into_iter()
         .map(|ct| ResponseMediaType::new(&ct))
         .collect(),
@@ -239,7 +233,7 @@ impl ResponseConverter {
     }
 
     if let Some(ref_path) = schema_ref.ref_path() {
-      return Ok(parse_schema_ref_path(ref_path).map(|name| TypeRef::new(to_rust_type_name(&name))));
+      return Ok(parse_schema_ref_path(ref_path).map(|name| TypeRef::new(self.context.graph().rust_name(&name))));
     }
 
     if let Some(schema) = schema_ref.as_inline() {
@@ -335,11 +329,11 @@ impl ResponseConverter {
     grouped
       .into_iter()
       .zip(std::iter::repeat_n(headers, count))
-      .map(|((schema_key, types), headers)| {
+      .map(|((schema_type, types), headers)| {
         ResponseVariant::builder()
           .status_code(status_code)
           .media_types(types)
-          .maybe_schema_type(Some(TypeRef::new(schema_key)))
+          .schema_type(schema_type)
           .headers(headers)
           .build()
       })
@@ -350,25 +344,26 @@ impl ResponseConverter {
   fn group_media_types_by_schema(
     media_types: &[ResponseMediaType],
     event_stream_type: fn(&str) -> String,
-  ) -> Vec<(String, Vec<ResponseMediaType>)> {
+  ) -> Vec<(TypeRef, Vec<ResponseMediaType>)> {
     media_types
       .iter()
       .filter_map(|media_type| {
         let schema = media_type.schema_type.as_ref()?;
-        let key = match media_type.category {
-          ContentCategory::EventStream => event_stream_type(&schema.to_rust_type()),
-          _ => schema.to_rust_type(),
+        let body = match media_type.category {
+          ContentCategory::EventStream => TypeRef::new(event_stream_type(&schema.to_rust_type())),
+          _ => TypeRef::named(schema.clone()),
         };
-        Some((key, media_type.clone()))
+        Some((body, media_type.clone()))
       })
       .fold(
-        IndexMap::<String, Vec<ResponseMediaType>>::new(),
-        |mut groups, (key, item)| {
-          groups.entry(key).or_default().push(item);
+        IndexMap::<String, (TypeRef, Vec<ResponseMediaType>)>::new(),
+        |mut groups, (body, media_type)| {
+          let (_, media_types) = groups.entry(body.to_rust_type()).or_insert_with(|| (body, vec![]));
+          media_types.push(media_type);
           groups
         },
       )
-      .into_iter()
+      .into_values()
       .collect()
   }
 }
